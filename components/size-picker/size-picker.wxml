@@ -1,0 +1,36 @@
+<view class="size-picker">
+  <!-- 横向滑动选择区 -->
+  <view class="picker-header">
+    <text class="picker-label">{{type === 'alpha' ? '选择码数' : '选择长度'}}</text>
+    <text class="picker-current">当前: {{allSizes[currentIndex]}}</text>
+  </view>
+  <view class="size-scroll-wrap">
+    <view class="nav-btn prev" bindtap="onPrev">‹</view>
+    <scroll-view scroll-x enhanced show-scrollbar="{{false}}" class="size-scroll" scroll-into-view="size-{{currentIndex}}" scroll-with-animation>
+      <view class="size-track">
+        <view
+          wx:for="{{allSizes}}"
+          wx:key="*this"
+          id="size-{{index}}"
+          class="size-item {{index === currentIndex ? 'active' : ''}} {{selected.indexOf(item) >= 0 ? 'selected' : ''}}"
+          data-size="{{item}}"
+          bindtap="onTapSize"
+        >{{item}}</view>
+      </view>
+    </scroll-view>
+    <view class="nav-btn next" bindtap="onNext">›</view>
+  </view>
+  <view class="add-current-btn" bindtap="onAddCurrent">＋ 加入「{{allSizes[currentIndex]}}」</view>
+
+  <!-- 已选尺码标签区 -->
+  <view class="selected-section" wx:if="{{selected.length}}">
+    <text class="selected-label">已选 {{selected.length}} 个:</text>
+    <view class="selected-tags">
+      <view class="tag" wx:for="{{selected}}" wx:key="*this">
+        <text>{{item}}</text>
+        <view class="remove" data-size="{{item}}" catchtap="onRemove">×</view>
+      </view>
+    </view>
+  </view>
+  <view class="empty-tip" wx:else>滑动或点击尺码，然后加入已选列表</view>
+</view>

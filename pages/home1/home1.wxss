@@ -1,0 +1,8 @@
+/* ===== 主 swiper：占满整屏，三个 Tab 页左右滑动切换 ===== */
+.main-swiper {
+  width: 100%;
+  height: 100vh;
+}
+.main-swiper swiper-item {
+  overflow: hidden;
+}

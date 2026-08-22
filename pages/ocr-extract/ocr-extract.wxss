@@ -1,0 +1,47 @@
+.page { padding: 24rpx 32rpx; background: #FDF8F3; min-height: 100vh; box-sizing: border-box; }
+.intro { margin-bottom: 22rpx; }
+.title { font-size: 34rpx; font-weight: 600; color: #5D4037; margin-bottom: 10rpx; }
+.muted { font-size: 26rpx; color: #999; line-height: 1.4; }
+
+/* 图片容器 */
+.frame { position: relative; background: #172033; border-radius: 16rpx; overflow: hidden; min-height: 400rpx; margin-bottom: 30rpx; box-shadow: 0 4rpx 12rpx rgba(0,0,0,0.1); }
+.source-image { width: 100%; display: block; }
+.ocr-layer { position: absolute; inset: 0; }
+
+/* 图片上的文字框 */
+.ocr-block { position: absolute; box-sizing: border-box; border: 2rpx solid rgba(142,151,164,.6); background: rgba(70,78,91,.3); border-radius: 6rpx; color: #fff; font-size: 20rpx; line-height: 1.2; padding: 2rpx 4rpx; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ocr-block label { position: absolute; right: 0; top: 0; border-radius: 0 4rpx 0 6rpx; padding: 2rpx 6rpx; font-size: 16rpx; background: rgba(0,0,0,.5); color: #fff; }
+
+/* 快捷标记列表区域 */
+.text-list-container { background: #fff; border-radius: 16rpx; padding: 24rpx; margin-bottom: 30rpx; box-shadow: 0 2rpx 8rpx rgba(0,0,0,0.05); }
+.list-header { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 20rpx; border-bottom: 1rpx solid #eee; padding-bottom: 10rpx; }
+.list-title { font-size: 30rpx; font-weight: 600; color: #333; }
+.list-subtitle { font-size: 22rpx; color: #999; }
+
+.text-list-body { display: flex; flex-wrap: wrap; gap: 16rpx; }
+.text-item { 
+  padding: 12rpx 20rpx; 
+  background: #f0f2f5; 
+  border-radius: 8rpx; 
+  font-size: 26rpx; 
+  color: #555; 
+  border: 1rpx solid transparent;
+  transition: transform 0.2s ease, background-color 0.2s ease;
+}
+
+/* 底部统计卡片 */
+.card.guide { background: #fff; border-radius: 16rpx; padding: 24rpx; margin-bottom: 40rpx; }
+.guide-title { font-size: 30rpx; font-weight: 700; margin-bottom: 16rpx; }
+.tag-summary { display: flex; gap: 12rpx; flex-wrap: wrap; margin-bottom: 16rpx; }
+.tag-summary text { border-radius: 20rpx; padding: 8rpx 16rpx; font-size: 22rpx; font-weight: 500; }
+.summary-company { color: #E8833A; background: #FDF3EB; }
+.summary-style { color: #0a9b68; background: #e8faf3; }
+.summary-quantity { color: #d96d00; background: #fff0dc; }
+.summary-price { color: #8751c0; background: #f2e9fc; }
+.hint { color: #bbb; font-size: 22rpx; line-height: 1.5; }
+
+.bottom-actions { display: flex; gap: 20rpx; padding-bottom: 40rpx; }
+.bottom-actions button { flex: 1; height: 90rpx; line-height: 90rpx; margin: 0; font-size: 30rpx; border-radius: 45rpx; }
+.secondary-btn { background: #fff; color: #E8833A; border: 1rpx solid #E8833A; }
+.primary-btn { background: #E8833A; color: #fff; border: none; }
+.loading { text-align: center; padding: 200rpx 0; color: #999; }

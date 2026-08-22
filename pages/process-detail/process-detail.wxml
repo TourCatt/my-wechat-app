@@ -1,0 +1,159 @@
+<view class="page">
+  <view class="process-hero">
+    <view class="eyebrow">PROCESS ASSIGNMENT</view>
+    <view class="process-title">{{processName}}</view>
+    <view class="process-tip">同一工人可在平车、打边等多道工序中分别登记。</view>
+  </view>
+
+  <view class="card">
+    <view class="field">
+      <text class="label">{{processName}}参考单价（元/件）</text>
+      <input class="input" type="digit" placeholder="例如 2.00" value="{{unitPrice}}" cursor-spacing="24" bindinput="inputPrice"/>
+    </view>
+    <view class="buttons">
+      <button class="primary-btn" bindtap="openAddModal">＋ 添加工人</button>
+      <button class="secondary-btn" bindtap="openWorkerManager">新建工人</button>
+    </view>
+    <!-- 全局总量校验按钮 -->
+    <button class="check-total-btn" bindtap="checkTotal">🔍 检验总数</button>
+  </view>
+
+  <view class="section-title">已分配工人 <text>{{records.length}} 人次</text></view>
+
+  <view
+    wx:for="{{records}}"
+    wx:key="_id"
+    class="card record card-item hoverable"
+    hover-class="item-hover"
+    hover-stay-time="120"
+    style="animation-delay: {{index * 0.05}}s;"
+  >
+    <view class="record-head">
+      <view class="avatar">{{item.workerName}}</view>
+      <view class="record-main">
+        <view class="worker">{{item.workerName}}</view>
+        <view class="muted">{{item.garmentText}} · {{item.colorText}}</view>
+        <view class="muted">{{item.completedQuantity}} 件 × ¥{{item.formattedUnitPrice}}</view>
+        <view wx:if="{{item.sizeDetails}}" class="size-detail-inline">
+          <text class="size-prefix">└─</text>
+          <text wx:for="{{item.sizeDetails}}" wx:for-item="qty" wx:for-index="sz" wx:key="sz" class="size-tag-inline">{{sz}}:{{qty}}</text>
+        </view>
+      </view>
+      <text class="subtotal">¥{{item.formattedSubtotal}}</text>
+    </view>
+    <view class="record-actions">
+      <button size="mini" hover-class="btn-hover" data-id="{{item._id}}" bindtap="openEditModal">修改件数/单价</button>
+      <button size="mini" class="danger" hover-class="btn-hover-danger" data-id="{{item._id}}" bindtap="revokeRecord">冲正删除</button>
+    </view>
+  </view>
+
+  <!-- 空状态：图标 + 提示文字 + 引导按钮 -->
+  <view wx:if="{{!records.length}}" class="empty-state">
+    <view class="empty-state-icon">＋</view>
+    <view class="empty-state-title">还没有分配工人</view>
+    <view class="empty-state-desc">为「{{processName}}」登记工人完成件数，工资将自动汇总</view>
+    <button class="empty-state-btn" hover-class="btn-hover" bindtap="openAddModal">＋ 添加工人</button>
+  </view>
+
+  <!-- ========== 新增/编辑工票弹窗（遮罩点击外部关闭；弹窗自身滚动，不依赖 flex 高度计算） ========== -->
+  <view wx:if="{{showModal}}" class="modal-mask {{modalClosing ? 'anim-mask-out' : 'anim-mask-in'}}" catchtap="closeModal">
+    <view class="modal {{modalClosing ? 'anim-modal-out' : 'anim-modal-in'}}" catchtap="stopPropagation">
+      <view class="modal-header">
+        <text>{{modalTitle}}</text>
+        <view class="close" bindtap="closeModal">×</view>
+      </view>
+
+      <view class="modal-body">
+        <view id="form-content">
+            <!-- 工人（整行大热区可点击，按压有反馈） -->
+            <view class="field">
+              <text class="label">工人 *</text>
+              <view class="worker-picker" hover-class="worker-picker-hover" bindtap="chooseWorker">
+                <view class="worker-picker-left">
+                  <text class="wp-icon">👤</text>
+                  <text class="wp-text {{form.workerName ? '' : 'placeholder'}}">{{form.workerName || '请点击选择工人'}}</text>
+                </view>
+                <view class="wp-arrow">›</view>
+              </view>
+            </view>
+
+          <!-- 单价 + 完成件数 -->
+          <view class="two-col">
+            <view class="field">
+              <text class="label">单价（元/件） *</text>
+              <input class="input" type="digit" placeholder="例如 2" value="{{form.unitPrice}}" data-key="unitPrice" cursor-spacing="24" adjust-position="{{false}}" bindinput="inputForm"/>
+            </view>
+            <view class="field">
+              <text class="label">完成件数（自动计算）</text>
+              <input class="input" type="number" placeholder="尺码合计自动填入" value="{{form.completedQuantity}}" disabled="{{true}}"/>
+            </view>
+          </view>
+
+          <!-- 产品类型 + 颜色（都可选择；整框热区，点击空白处同样响应） -->
+          <view class="two-col">
+            <view class="field">
+              <text class="label">产品类型 *</text>
+              <picker class="input picker-input" range="{{garmentOptions}}" value="{{form.garmentIndex}}" bindchange="pickGarment">
+                <view class="picker-inner">{{form.garment}}<text class="picker-caret">▾</text></view>
+              </picker>
+            </view>
+            <view class="field">
+              <text class="label">颜色 *</text>
+              <picker wx:if="{{colorList.length}}" class="input picker-input" range="{{colorList}}" value="{{colorIndex}}" bindchange="pickColor">
+                <view class="picker-inner {{form.color ? '' : 'placeholder'}}">{{form.color || '请选择颜色'}}<text class="picker-caret">▾</text></view>
+              </picker>
+              <input wx:else class="input" placeholder="例如 白色" value="{{form.color}}" data-key="color" cursor-spacing="24" adjust-position="{{false}}" bindinput="inputForm"/>
+            </view>
+          </view>
+
+          <!-- 自定义产品类型 -->
+          <view class="field" wx:if="{{form.garment === '其他'}}">
+            <text class="label">自定义产品类型 *</text>
+            <input class="input" placeholder="例如 马甲、长裤" value="{{form.customGarment}}" data-key="customGarment" cursor-spacing="24" adjust-position="{{false}}" bindinput="inputForm"/>
+          </view>
+
+          <!-- 尺码选择区域（有尺码配置时显示；已被其他工人占用的尺码置灰并禁止选中；数量只读，由订单配置决定） -->
+          <view class="field size-section" wx:if="{{currentColorConfig && currentColorConfig.sizes && currentColorConfig.sizes.length}}">
+            <text class="label">{{currentColorConfig.mode==='alpha'?'各尺码数量':'各长度数量'}}（点击选择，数量由订单配置自动填入，不可手动修改）</text>
+            <scroll-view scroll-x class="size-input-scroll">
+              <view class="size-input-row">
+                <view class="size-input-item" wx:for="{{sizeTags}}" wx:key="name" wx:for-item="t">
+                  <view class="size-tag-btn {{t.state === 'selected' || t.state === 'conflict' ? 'selected' : ''}} {{t.state === 'disabled' ? 'disabled' : ''}} {{t.state === 'conflict' ? 'conflict' : ''}}" data-size="{{t.name}}" bindtap="toggleSize">
+                    <text wx:if="{{t.selected}}">✓ </text>{{t.name}}{{t.mode==='alpha'?'码':''}}
+                  </view>
+                  <text wx:if="{{t.occupied && !t.selected}}" class="occ-tip">已分配 {{t.occName}}</text>
+                  <text wx:if="{{t.occupied && t.selected}}" class="occ-tip conflict-tip">与 {{t.occName}} 重复，点击取消</text>
+                  <input wx:if="{{t.selected}}" class="size-qty-input size-qty-readonly" type="number" placeholder="0" value="{{sizeQuantities[t.name]}}" data-size="{{t.name}}" disabled="{{true}}" adjust-position="{{false}}"/>
+                  <view wx:else class="size-qty-disabled">—</view>
+                </view>
+              </view>
+            </scroll-view>
+            <view class="size-total">尺码合计：<text class="size-total-num">{{form.completedQuantity || 0}}</text> 件（自动同步到完成件数）</view>
+          </view>
+
+          <!-- 提示 -->
+          <view wx:if="{{colorList.length && !form.color}}" class="hint-tip">请先选择颜色，系统将根据该颜色的尺码配置显示输入框</view>
+        </view>
+      </view>
+
+      <!-- 保存按钮 -->
+      <view class="modal-footer">
+        <button class="primary-btn modal-save" loading="{{isSubmitting}}" disabled="{{isSubmitting}}" bindtap="saveModal">{{isSubmitting ? '保存中...' : (isEditMode ? '保存修改' : '保存工票')}}</button>
+      </view>
+    </view>
+  </view>
+
+  <!-- ========== 工人选择面板（独立弹层，z-index 高于表单弹窗；工人多时可滚动，无数量限制） ========== -->
+  <view wx:if="{{showWorkerPicker}}" class="worker-sheet-mask" catchtap="closeWorkerPicker">
+    <view class="worker-sheet" catchtap="stopPropagation">
+      <view class="sheet-header">
+        <text>选择工人</text>
+        <view class="close" bindtap="closeWorkerPicker">×</view>
+      </view>
+      <view class="sheet-item {{form.workerId === w._id ? 'selected' : ''}}" hover-class="sheet-item-hover" wx:for="{{workers}}" wx:key="_id" wx:for-item="w" data-id="{{w._id}}" data-name="{{w.name}}" bindtap="pickWorker">
+        <text class="sheet-item-name">{{w.name}}</text>
+        <text wx:if="{{form.workerId === w._id}}" class="sheet-item-check">✓</text>
+      </view>
+    </view>
+  </view>
+</view>

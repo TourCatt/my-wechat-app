@@ -1,0 +1,136 @@
+<view class="comp-page">
+<block wx:if="{{contentReady}}">
+
+  <!-- 顶部标题与搜索入口 -->
+  <view class="head"><view><view class="eyebrow">MASTER DATA</view><view class="title">基础资料</view><view class="muted">先创建公司、工人和工序模板</view></view><view class="head-right"><text class="head-icon">⚙</text><view class="search-icon press-scale" bindtap="toggleSearch">{{searchOpen ? '✕' : '🔍'}}</view></view></view>
+
+  <!-- 搜索面板（点击图标展开 / 收起；公司/工人/模板按名称搜索，日期按入职/创建时间） -->
+  <view class="search-panel {{searchOpen ? 'expanded' : ''}}">
+    <view class="search-row">
+      <input
+        class="search-input"
+        placeholder="{{currentTab===0 ? '输入公司名称搜索' : currentTab===1 ? '输入工人姓名搜索' : '输入模板名称搜索'}}"
+        value="{{searchKeyword}}"
+        confirm-type="search"
+        bindinput="onSearchInput"
+      />
+      <view class="search-scope-btn press-scale" bindtap="toggleSearchScope">{{searchScope === 'month' ? '当月' : '全局'}}</view>
+    </view>
+    <view class="search-date-row" wx:if="{{searchScope === 'month'}}">
+      <picker mode="date" fields="month" value="{{searchMonth}}" end="{{todayMonth}}" bindchange="pickSearchMonth">
+        <view class="search-date-display press-scale">日期：{{searchMonth}} ▾</view>
+      </picker>
+    </view>
+  </view>
+
+  <!-- 子导航 Tabs：底部指示条宽度跟随文字自适应，平滑滑动（点击 / 左右滑动双向同步） -->
+  <view class="tabs">
+    <view class="tab-indicator {{indicatorReady ? 'ready' : ''}}" style="transform: translateX({{indicatorLeft}}px); width: {{indicatorWidth}}px;"></view>
+    <view class="tab {{currentTab===0?'active':''}}" data-tab="0" bindtap="switchTab"><text class="tab-text">公司</text><label>{{filteredCompanies.length}} 家</label></view>
+    <view class="tab {{currentTab===1?'active':''}}" data-tab="1" bindtap="switchTab"><text class="tab-text">工人</text><label>{{filteredWorkers.length}} 人</label></view>
+    <view class="tab {{currentTab===2?'active':''}}" data-tab="2" bindtap="switchTab"><text class="tab-text">模板</text><label>{{filteredTemplates.length}} 个</label></view>
+  </view>
+
+  <view class="toolbar"><view class="section-title">{{currentTab===0?'合作公司':currentTab===1?'工人档案':'工序模板'}}</view><button class="primary-btn add" bindtap="openCreate">＋ 新建</button></view>
+
+  <!-- 子内容区：左右滑动切换（公司 / 工人 / 模板），每个子项内独立纵向滚动 + 下拉刷新 -->
+  <swiper class="content-swiper" current="{{currentTab}}" duration="300" bindchange="onSwiperChange">
+    <!-- 子项 0：公司 -->
+    <swiper-item>
+      <scroll-view
+        class="comp-scroll"
+        scroll-y
+        enhanced
+        refresher-enabled
+        refresher-triggered="{{refreshing}}"
+        bindrefresherrefresh="onPullRefresh"
+      >
+        <view class="card item card-item hoverable" hover-class="item-hover" hover-stay-time="120" wx:for="{{filteredCompanies}}" wx:key="_id">
+          <view class="item-icon company-icon">企</view>
+          <view class="item-main"><view class="item-title">{{item.name}}</view><view class="item-sub">联系人：{{item.contact || '未填写'}} · {{item.phone || '未填写'}}</view></view>
+          <button class="edit-btn" data-id="{{item._id}}" catchtap="openEdit">编辑</button>
+          <view class="del-btn" data-id="{{item._id}}" catchtap="deleteItem">🗑️</view>
+        </view>
+
+        <view wx:if="{{!filteredCompanies.length}}" class="empty-state">
+          <view class="empty-state-icon">{{searchActive ? '🔍' : '🏭'}}</view>
+          <view class="empty-state-title">{{searchActive ? '暂无匹配结果' : '还没有合作公司'}}</view>
+          <view class="empty-state-desc">{{searchActive ? '试试更换关键词、日期，或切换到全局范围' : '添加合作公司后，创建生产单时可直接关联'}}</view>
+          <button wx:if="{{!searchActive}}" class="empty-state-btn" bindtap="openCreate">＋ 立即新建</button>
+        </view>
+      </scroll-view>
+    </swiper-item>
+
+    <!-- 子项 1：工人 -->
+    <swiper-item>
+      <scroll-view
+        class="comp-scroll"
+        scroll-y
+        enhanced
+        refresher-enabled
+        refresher-triggered="{{refreshing}}"
+        bindrefresherrefresh="onPullRefresh"
+      >
+        <view class="card item card-item hoverable" hover-class="item-hover" hover-stay-time="120" wx:for="{{filteredWorkers}}" wx:key="_id">
+          <view class="item-icon worker-icon">{{item.name}}</view>
+          <view class="item-main"><view class="item-title">{{item.name}}</view><view class="item-sub">入职 {{item.hireDateText || '未填写'}}</view></view>
+          <button class="edit-btn" data-id="{{item._id}}" catchtap="openEdit">编辑</button>
+          <view class="del-btn" data-id="{{item._id}}" catchtap="deleteItem">🗑️</view>
+        </view>
+
+        <view wx:if="{{!filteredWorkers.length}}" class="empty-state">
+          <view class="empty-state-icon">{{searchActive ? '🔍' : '👷'}}</view>
+          <view class="empty-state-title">{{searchActive ? '暂无匹配结果' : '还没有工人档案'}}</view>
+          <view class="empty-state-desc">{{searchActive ? '试试更换关键词、日期，或切换到全局范围' : '添加工人后，可在工序中分配计件工资'}}</view>
+          <button wx:if="{{!searchActive}}" class="empty-state-btn" bindtap="openCreate">＋ 立即新建</button>
+        </view>
+      </scroll-view>
+    </swiper-item>
+
+    <!-- 子项 2：模板 -->
+    <swiper-item>
+      <scroll-view
+        class="comp-scroll"
+        scroll-y
+        enhanced
+        refresher-enabled
+        refresher-triggered="{{refreshing}}"
+        bindrefresherrefresh="onPullRefresh"
+      >
+        <view class="card item template-item card-item hoverable" hover-class="item-hover" hover-stay-time="120" wx:for="{{filteredTemplates}}" wx:key="_id">
+          <view class="item-icon template-icon">序</view>
+          <view class="item-main"><view class="item-title">{{item.templateName}}</view><view class="process-tags"><text wx:for="{{item.processes}}" wx:key="*this" wx:for-item="proc" wx:for-index="procIndex">{{proc}}</text></view></view>
+          <button class="edit-btn" data-id="{{item._id}}" catchtap="openEdit">编辑</button>
+          <view class="del-btn" data-id="{{item._id}}" catchtap="deleteItem">🗑️</view>
+        </view>
+
+        <view wx:if="{{!filteredTemplates.length}}" class="empty-state">
+          <view class="empty-state-icon">{{searchActive ? '🔍' : '📋'}}</view>
+          <view class="empty-state-title">{{searchActive ? '暂无匹配结果' : '还没有工序模板'}}</view>
+          <view class="empty-state-desc">{{searchActive ? '试试更换关键词、日期，或切换到全局范围' : '创建工序模板后，新建生产单可一键套用'}}</view>
+          <button wx:if="{{!searchActive}}" class="empty-state-btn" bindtap="openCreate">＋ 立即新建</button>
+        </view>
+      </scroll-view>
+    </swiper-item>
+  </swiper>
+
+  <!-- 编辑弹窗：遮罩渐变 + 底部滑入/滑出动画 -->
+  <view wx:if="{{showEditor}}" class="modal-mask {{editorClosing ? 'anim-mask-out' : 'anim-mask-in'}}">
+    <view class="modal {{editorClosing ? 'anim-modal-out' : 'anim-modal-in'}}" style="top: calc(50% - {{keyboardHeight / 2}}px); max-height: calc(75vh - {{keyboardHeight}}px);">
+      <view class="modal-head"><text>{{editorTitle}}</text><view class="close" bindtap="closeEditor">×</view></view>
+      <view wx:if="{{currentTab===0}}"><view class="field"><text class="label">公司名称 *</text><input class="input" placeholder="请输入公司名称" data-key="name" value="{{form.name}}" cursor-spacing="24" bindinput="inputForm"/></view><view class="field"><text class="label">联系人</text><input class="input" placeholder="请输入联系人" data-key="contact" value="{{form.contact}}" cursor-spacing="24" bindinput="inputForm"/></view><view class="field"><text class="label">联系电话</text><input class="input" type="number" placeholder="请输入手机号" data-key="phone" value="{{form.phone}}" cursor-spacing="24" bindinput="inputForm"/></view></view>
+      <view wx:elif="{{currentTab===1}}"><view class="field"><text class="label">工人姓名 *</text><input class="input" placeholder="请输入姓名" data-key="name" value="{{form.name}}" cursor-spacing="24" bindinput="inputForm"/></view><view class="field"><text class="label">入职日期</text><picker mode="date" value="{{form.hireDate}}" end="{{today}}" bindchange="pickHireDate"><view class="input">{{form.hireDate || '请选择入职日期'}}</view></picker></view><view class="hint">工人可在每张生产单的每道工序中自由分配；同一个人可以做多道工序。</view></view>
+      <view wx:elif="{{currentTab===2}}"><view class="field"><text class="label">模板名称 *</text><input class="input" placeholder="例如：T恤基础工序" data-key="templateName" value="{{form.templateName}}" cursor-spacing="24" bindinput="inputForm"/></view><view class="field"><text class="label">工序 *</text><view class="process-add"><input class="input" placeholder="例如：平车" data-key="processDraft" value="{{form.processDraft}}" cursor-spacing="24" bindinput="inputForm"/><button class="add-process-btn" bindtap="addProcess">添加</button></view><view class="process-edit-tags"><view class="edit-tag" wx:for="{{form.processes}}" wx:key="*this"><text>{{item}}</text><view class="remove" data-index="{{index}}" bindtap="removeProcess">×</view></view></view><view wx:if="{{!form.processes.length}}" class="hint">输入工序名称后，点击“添加”。至少需要添加一道工序。</view></view></view>
+      <button class="primary-btn modal-save" bindtap="save">{{editingId ? '保存修改' : '创建'}}</button>
+    </view>
+  </view>
+</block>
+<block wx:else>
+  <view class="skeleton-wrap">
+    <view class="skeleton-bar" style="height: 80rpx; margin: 20rpx;"></view>
+    <view class="skeleton-bar" style="height: 120rpx; margin: 20rpx;"></view>
+    <view class="skeleton-bar" style="height: 120rpx; margin: 20rpx;"></view>
+    <view class="skeleton-bar" style="height: 120rpx; margin: 20rpx;"></view>
+  </view>
+</block>
+</view>

@@ -1,0 +1,90 @@
+/* ===== 滑块式底部导航 ===== */
+.bottom-tab-bar {
+  position: fixed;
+  left: 24rpx;
+  right: 24rpx;
+  bottom: calc(16rpx + env(safe-area-inset-bottom));
+  box-sizing: border-box;
+  display: flex;
+  background: #f5f0eb;
+  border-radius: 24rpx;
+  padding: 8rpx;
+  height: 100rpx;
+  overflow: hidden;
+  box-shadow: 0 6rpx 24rpx rgba(93, 64, 55, 0.14);
+  z-index: 10;
+}
+
+/* 1. 滑动滑块（核心动画：GPU transform + 丝滑缓动曲线） */
+.nav-slider {
+  position: absolute;
+  left: 8rpx;
+  top: 8rpx;
+  width: calc((100% - 16rpx) / 3);
+  height: 84rpx;
+  background: #f08c47;
+  border-radius: 20rpx;
+  transition: transform 0.25s cubic-bezier(0.25, 0.46, 0.45, 0.94);
+  will-change: transform;
+  z-index: 1;
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+}
+
+/* 首次冷启动：关闭滑块过渡动画，直接到位，避免和页面初始化抢占资源 */
+.nav-slider.tab-slider-no-transition {
+  transition: none !important;
+}
+
+/* 白色底部指示条（嵌在滑块内） */
+.slider-line {
+  width: 32rpx;
+  height: 4rpx;
+  background: #ffffff;
+  border-radius: 2rpx;
+  margin-bottom: 12rpx;
+}
+
+/* 2. 文本层（盖在滑块之上） */
+.nav-items {
+  position: relative;
+  display: flex;
+  width: 100%;
+  z-index: 2;
+}
+
+.nav-item {
+  flex: 1;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 100%;
+  position: relative;
+  z-index: 2;
+  transform-origin: center center;
+  will-change: transform;
+}
+
+/* 轻点弹跳反馈：0.24s 内缩小再回弹，与按住时长无关 */
+@keyframes navTap {
+  0%   { transform: scale(1); }
+  40%  { transform: scale(0.9); }
+  100% { transform: scale(1); }
+}
+.nav-item.tap-pop {
+  animation: navTap 0.24s ease-out;
+}
+
+.nav-item text {
+  font-size: 30rpx;
+  color: #f08c47;
+  font-weight: 500;
+  transition: color 0.3s ease;
+}
+
+/* 选中态文字变白 */
+.nav-item.active-text text {
+  color: #ffffff;
+  font-weight: 600;
+}

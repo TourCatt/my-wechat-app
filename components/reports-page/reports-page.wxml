@@ -1,0 +1,678 @@
+<view class="comp-page">
+<block wx:if="{{contentReady}}">
+
+  <!-- 顶部标题与月份选择器 -->
+  <view class="report-head">
+    <view class="head-left">
+      <view class="eyebrow">BUSINESS REPORT</view>
+      <view class="title">汇总报表</view>
+    </view>
+    <view class="head-right">
+      <picker mode="date" fields="month" value="{{month}}" end="{{todayMonth}}" bindchange="pickMonth">
+        <view class="month-picker press-scale">
+          <text class="picker-icon">📅</text>
+          <text class="month-text">{{month}}</text>
+          <text class="picker-arrow">▾</text>
+        </view>
+      </picker>
+      <view class="search-icon press-scale" bindtap="toggleSearch">{{searchOpen ? '✕' : '🔍'}}</view>
+    </view>
+  </view>
+
+  <!-- 搜索面板（点击图标展开 / 收起；"当月"搜当前月份，"全局"搜所有历史月份，全局时隐藏日期筛选） -->
+  <view class="search-panel {{searchOpen ? 'expanded' : ''}}">
+    <view class="search-row">
+      <input
+        class="search-input"
+        placeholder="{{searchScope==='global' && tab===0 ? '输入工人姓名，搜索所有月份' : (tab===0 ? '输入工人姓名搜索' : '输入公司名称搜索')}}"
+        value="{{searchKeyword}}"
+        confirm-type="search"
+        bindinput="onSearchInput"
+      />
+      <view class="search-scope-btn press-scale {{searchScope==='global' ? 'active' : ''}}" bindtap="toggleSearchScope">{{searchScope==='global' ? '全局' : '当月'}}</view>
+    </view>
+    <view wx:if="{{searchScope !== 'global'}}" class="search-date-row">
+      <picker mode="date" fields="month" value="{{month}}" end="{{todayMonth}}" bindchange="pickMonth">
+        <view class="search-date-display press-scale">日期：{{month}} ▾</view>
+      </picker>
+    </view>
+  </view>
+
+  <!-- 子导航 Tabs：底部指示条宽度跟随文字自适应，平滑滑动（点击 / 左右滑动双向同步） -->
+  <view class="tabs">
+    <view class="tab-indicator {{indicatorReady ? 'ready' : ''}}" style="transform: translateX({{indicatorLeft}}px); width: {{indicatorWidth}}px;"></view>
+    <view class="tab {{tab===0?'active':''}}" data-tab="0" bindtap="switchTab">
+      <text class="tab-title tab-text">工人工资</text>
+      <text class="tab-desc">按工人汇总</text>
+    </view>
+    <view class="tab {{tab===1?'active':''}}" data-tab="1" bindtap="switchTab">
+      <text class="tab-title tab-text">公司对账</text>
+      <text class="tab-desc">按款式汇总</text>
+    </view>
+  </view>
+
+  <!-- 导出按钮区：全部报表 / 自定义时间 左右并排 -->
+  <view class="export-btns-row">
+    <button
+      class="export-btn press-scale {{isExporting && exportingKey==='all' ? 'btn-disabled' : ''}}"
+      loading="{{isExporting && exportingKey==='all'}}"
+      bindtap="exportExcel"
+    >
+      <text wx:if="{{!isExporting || exportingKey!=='all'}}" class="btn-icon">📊</text>
+      <text>{{isExporting && exportingKey==='all' ? '全月报表生成中...' : '导出本月报表'}}</text>
+    </button>
+
+    <button
+      class="export-btn range-export-btn press-scale {{isExporting && exportingKey==='range' ? 'btn-disabled' : ''}}"
+      loading="{{isExporting && exportingKey==='range'}}"
+      bindtap="openRangeExport"
+    >
+      <text wx:if="{{!isExporting || exportingKey!=='range'}}" class="btn-icon">📅</text>
+      <text>{{isExporting && exportingKey==='range' ? '时间段报表生成中...' : '自定义时间导出'}}</text>
+    </button>
+  </view>
+
+  <!-- 子内容区：左右滑动切换（工人工资 / 公司对账），每个子项内独立纵向滚动 + 下拉刷新 -->
+  <swiper class="content-swiper" current="{{tab}}" duration="300" bindchange="onSwiperChange">
+    <!-- 子项 0：工人工资 -->
+    <swiper-item>
+      <scroll-view
+        class="comp-scroll"
+        scroll-y
+        enhanced
+        refresher-enabled
+        refresher-triggered="{{refreshing}}"
+        bindrefresherrefresh="onPullRefresh"
+      >
+        <!-- 汇总统计大卡片 Banner（数字变化时弹跳；全局搜索时显示搜索结果合计） -->
+        <view class="summary-banner anim-fade-in">
+          <view class="banner-left">
+            <text class="banner-label">{{activeGlobalSearch ? '搜索结果工资合计' : '本月有效工票工资合计'}}</text>
+            <view class="banner-amount">
+              <text class="currency">¥</text>
+              <text class="amount-val {{statsBounce ? 'num-bounce' : ''}}">{{activeGlobalSearch ? globalSearchTotal : formattedSalary}}</text>
+            </view>
+          </view>
+          <view class="banner-right">
+            <text class="banner-count {{statsBounce ? 'num-bounce' : ''}}">{{activeGlobalSearch ? displayGlobalResults.length : workerSummary.length}}</text>
+            <text class="banner-unit">位工人</text>
+          </view>
+        </view>
+
+        <!-- 加载中骨架屏展示 -->
+        <view wx:if="{{isLoading}}" class="skeleton-wrap anim-fade-in">
+          <view class="skeleton-card" wx:for="{{[1, 2, 3]}}" wx:key="*this">
+            <view class="sk-row">
+              <view class="sk-avatar"></view>
+              <view class="sk-lines">
+                <view class="sk-line w-40"></view>
+                <view class="sk-line w-20"></view>
+              </view>
+              <view class="sk-price"></view>
+            </view>
+          </view>
+        </view>
+
+        <!-- 工人工资卡片列表（切换时内容区淡入，卡片依次入场；全局搜索时隐藏，替换为全局结果） -->
+        <view wx:if="{{!activeGlobalSearch}}" class="card worker-card card-item hoverable {{item.open ? 'card-open' : ''}}" hover-class="item-hover" hover-stay-time="120" wx:for="{{displayWorkerSummary}}" wx:key="workerId">
+          <view class="worker-head" data-id="{{item.workerId}}" bindtap="toggleWorker" hover-class="none">
+            <view class="avatar">
+              <text class="avatar-text">{{item.avatarText || item.workerName}}</text>
+            </view>
+            <view class="worker-info">
+              <view class="worker-name-row">
+                <text class="worker-name">{{item.workerName}}</text>
+                <text class="ticket-tag">{{item.details.length}} 笔明细</text>
+              </view>
+              <view class="worker-sub muted">
+                <text>{{item.open ? '点击收起明细' : '点击展开款号与工序明细'}}</text>
+              </view>
+            </view>
+            <view class="money-col">
+              <view class="money-text">
+                <text class="money-sym">¥</text>{{item.formattedSalary || item.salaryText}}
+              </view>
+              <view class="chevron-wrap">
+                <text class="chevron {{item.open ? 'rotate' : ''}}">▼</text>
+              </view>
+            </view>
+          </view>
+
+          <!-- 备注便签条展示（若有备注） -->
+          <view wx:if="{{item.note}}" class="note-ribbon press-scale" data-id="{{item.workerId}}" data-name="{{item.workerName}}" data-note="{{item.note}}" catchtap="openWorkerNote">
+            <text class="note-ribbon-icon">📝</text>
+            <text class="note-ribbon-text">{{item.note}}</text>
+            <text class="note-ribbon-edit">修改 ›</text>
+          </view>
+
+          <!-- 详情折叠区：按款号分组，同一款号 >3 条时二次折叠 -->
+          <view wx:if="{{item.open}}" class="detail-box anim-bouncy-expand">
+            <view class="detail-header">
+              <text class="dh-title">工票明细清单</text>
+              <text class="dh-sub">单价 × 件数 = 小计</text>
+            </view>
+
+            <!-- 每个款号一组；组内前3条始终显示，第4条起按 expanded 决定是否显示 -->
+            <view class="style-group" wx:for="{{item.groups}}" wx:key="styleNumber" wx:for-item="group" wx:for-index="groupIndex">
+              <view class="style-group-head">
+                <text class="style-group-label">款号 {{group.styleNumber}}</text>
+                <text class="style-group-count">{{group.count}} 条工序</text>
+              </view>
+              <block wx:for="{{group.items}}" wx:key="detailId" wx:for-item="detail" wx:for-index="detailIndex">
+                <view wx:if="{{group.expanded || detailIndex < 3}}" class="detail-line hoverable anim-pop-item" hover-class="item-hover" hover-stay-time="120" style="animation-delay: {{detailIndex * 0.04}}s;">
+                  <view class="line-left">
+                    <view class="line-style-row">
+                      <text class="line-style">{{detail.styleNumber}}</text>
+                      <text class="line-process">{{detail.processName}}</text>
+                    </view>
+                    <view class="line-sub">
+                      {{detail.garment}} · {{detail.color}} · {{detail.quantity}} 件 × ¥{{detail.unitPriceText}}
+                    </view>
+                    <view wx:if="{{detail.remark}}" class="detail-remark">
+                      <text class="remark-icon">📝</text>
+                      <text class="remark-text">{{detail.remark}}</text>
+                    </view>
+                    <view wx:if="{{detail.sizeDetails}}" class="size-detail-row">
+                      <text class="size-prefix">└─</text>
+                      <text wx:for="{{detail.sizeDetails}}" wx:for-item="qty" wx:for-index="size" wx:key="size" class="size-tag">{{size}}:{{qty}}</text>
+                    </view>
+                  </view>
+                  <view class="line-right">
+                    <view class="line-money">¥{{detail.formattedSubtotal || detail.subtotalText}}</view>
+                    <view class="line-actions">
+                      <view class="act-btn img-act press-scale" data-detail="{{detail}}" catchtap="previewOrderImages">图片</view>
+                      <view class="act-btn note-act press-scale" data-detail="{{detail}}" catchtap="openDetailNote">备注</view>
+                      <view class="act-btn edit-act press-scale" data-detail="{{detail}}" catchtap="openEditDetail">编辑</view>
+                      <view class="act-btn del-act press-scale" data-detail="{{detail}}" catchtap="deleteDetail">删除</view>
+                    </view>
+                  </view>
+                </view>
+              </block>
+              <view wx:if="{{group.count > 3}}" class="group-toggle-btn press-scale" data-worker-id="{{item.workerId}}" data-style="{{group.styleNumber}}" bindtap="toggleStyleGroup">
+                <text class="group-toggle-text">{{group.expanded ? '收起 ▲' : '展开全部 ' + group.count + ' 条工序'}}</text>
+              </view>
+            </view>
+          </view>
+          
+          <!-- 底部操作栏：备注按钮 + 导出按钮 -->
+          <view class="card-bottom-bar">
+            <view class="action-link-btn press-scale" data-id="{{item.workerId}}" data-name="{{item.workerName}}" data-note="{{item.note}}" catchtap="openWorkerNote">
+              <text class="link-icon">📝</text>
+              <text>{{item.note ? '编辑工人总备注' : '添加工人总备注'}}</text>
+            </view>
+            <view 
+              class="action-link-btn primary-link press-scale {{isExporting && exportingKey==='worker_' + (item.workerId || item.workerName) ? 'btn-loading' : ''}}" 
+              data-id="{{item.workerId}}" 
+              data-name="{{item.workerName}}" 
+              catchtap="exportWorker"
+            >
+              <text class="link-icon">📥</text>
+              <text>{{isExporting && exportingKey==='worker_' + (item.workerId || item.workerName) ? '生成中...' : '导出工资单'}}</text>
+            </view>
+          </view>
+        </view>
+
+        <!-- 全局搜索结果卡片（所有历史月份，按工人分组列出各月工资） -->
+        <view wx:if="{{activeGlobalSearch}}" class="card worker-card card-item" wx:for="{{displayGlobalResults}}" wx:key="workerId">
+          <view class="worker-head">
+            <view class="avatar">
+              <text class="avatar-text">{{item.avatarText || item.workerName}}</text>
+            </view>
+            <view class="worker-info">
+              <view class="worker-name-row">
+                <text class="worker-name">{{item.workerName}}</text>
+                <text class="ticket-tag">{{item.months.length}} 个月有工资</text>
+              </view>
+              <view class="worker-sub muted">所有历史月份工资账单，共 ¥{{item.formattedTotal}}</view>
+            </view>
+            <view class="money-col">
+              <view class="money-text">
+                <text class="money-sym">¥</text>{{item.formattedTotal}}
+              </view>
+            </view>
+          </view>
+          <view class="global-month-list">
+            <view class="global-month-row" wx:for="{{item.months}}" wx:key="month" wx:for-item="m" wx:for-index="monthIndex">
+              <text class="gm-month">{{m.month}}</text>
+              <text class="gm-amount">¥{{m.formattedAmount}}</text>
+            </view>
+          </view>
+        </view>
+
+        <!-- 工人列表空状态 -->
+        <view wx:if="{{activeGlobalSearch ? !displayGlobalResults.length : !displayWorkerSummary.length}}" class="empty-state">
+          <view class="empty-state-icon">{{activeGlobalSearch ? '🔍' : (searchOpen ? '🔍' : '📂')}}</view>
+          <view class="empty-state-title">{{activeGlobalSearch ? '暂无匹配的工人记录' : (searchOpen ? '暂无匹配结果' : '本月暂无工票工资数据')}}</view>
+          <view class="empty-state-desc">{{activeGlobalSearch ? '换个关键词试试，或切换到「当月」范围查看本月数据' : (searchOpen ? '试试更换关键词，或关闭搜索查看本月全部工人' : '工人在生产单中录入工票后，系统将在此自动汇总核算')}}</view>
+          <button wx:if="{{!searchOpen}}" class="empty-state-btn" bindtap="goCreateOrder">去录入工票</button>
+        </view>
+        <!-- 底部占位：让最后一个卡片与滚动容器底缘保持安全距离，避免首次点击被吞 -->
+        <view class="scroll-bottom-spacer"></view>
+      </scroll-view>
+    </swiper-item>
+
+    <!-- 子项 1：公司对账 -->
+    <swiper-item>
+      <scroll-view
+        class="comp-scroll"
+        scroll-y
+        enhanced
+        refresher-enabled
+        refresher-triggered="{{refreshing}}"
+        bindrefresherrefresh="onPullRefresh"
+      >
+        <!-- 汇总统计大卡片 Banner（数字变化时弹跳） -->
+        <view class="summary-banner anim-fade-in">
+          <view class="banner-left">
+            <text class="banner-label">本月公司应收合计</text>
+            <view class="banner-amount">
+              <text class="currency">¥</text>
+              <text class="amount-val {{statsBounce ? 'num-bounce' : ''}}">{{formattedReceivable}}</text>
+            </view>
+          </view>
+          <view class="banner-right">
+            <text class="banner-count {{statsBounce ? 'num-bounce' : ''}}">{{companyStatements.length}}</text>
+            <text class="banner-unit">个对账款号</text>
+          </view>
+        </view>
+
+        <!-- 加载中骨架屏展示 -->
+        <view wx:if="{{isLoading}}" class="skeleton-wrap anim-fade-in">
+          <view class="skeleton-card" wx:for="{{[1, 2, 3]}}" wx:key="*this">
+            <view class="sk-row">
+              <view class="sk-avatar"></view>
+              <view class="sk-lines">
+                <view class="sk-line w-40"></view>
+                <view class="sk-line w-20"></view>
+              </view>
+              <view class="sk-price"></view>
+            </view>
+          </view>
+        </view>
+
+        <!-- 公司对账卡片列表（按公司聚合折叠） -->
+        <view class="card company-card card-item hoverable {{comp.open ? 'card-open' : ''}}" hover-class="item-hover" hover-stay-time="120" wx:for="{{displayCompanyStatements}}" wx:key="companyId" wx:for-item="comp">
+          <view class="company-head" data-id="{{comp.companyId}}" bindtap="toggleCompany" hover-class="none">
+            <view class="avatar comp-avatar">
+              <text class="avatar-text">{{comp.avatarText || '公司'}}</text>
+            </view>
+            <view class="comp-info">
+              <view class="comp-name-row">
+                <text class="comp-name">{{comp.companyName}}</text>
+                <text class="ticket-tag orange-tag">{{comp.styles.length}} 个款号</text>
+              </view>
+              <view class="comp-sub muted">
+                <text>{{comp.open ? '点击收起款式清单' : '点击展开全部款式与对账明细'}}</text>
+              </view>
+            </view>
+            <view class="money-col">
+              <view class="money-text comp-money-text">
+                <text class="money-sym">¥</text>{{comp.formattedReceivable || comp.receivableText}}
+              </view>
+              <view class="chevron-wrap">
+                <text class="chevron {{comp.open ? 'rotate' : ''}}">▼</text>
+              </view>
+            </view>
+          </view>
+
+          <!-- 公司总备注展示（若有） -->
+          <view wx:if="{{comp.note}}" class="note-ribbon company-note-ribbon press-scale" data-id="{{comp.companyId}}" data-name="{{comp.companyName}}" data-note="{{comp.note}}" catchtap="openCompanyNote">
+            <text class="note-ribbon-icon">📝</text>
+            <text class="note-ribbon-text">公司备注：{{comp.note}}</text>
+            <text class="note-ribbon-edit">修改 ›</text>
+          </view>
+
+          <!-- 展开区：款式弹性弹出列表 -->
+          <view wx:if="{{comp.open}}" class="styles-box anim-bouncy-expand">
+            <view class="styles-box-header">
+              <text class="dh-title">款式对账清单 (共 {{comp.styles.length}} 款)</text>
+              <text class="dh-sub">单价 × 完成件数 = 应收金额</text>
+            </view>
+
+            <!-- 每一个款式弹出的子卡片 -->
+            <view class="style-sub-card anim-pop-item" wx:for="{{comp.styles}}" wx:key="orderId" wx:for-item="style" wx:for-index="styleIndex" style="animation-delay: {{styleIndex * 0.05}}s;">
+              <view class="style-sub-head">
+                <view class="style-title-col">
+                  <view class="style-code-badge">款号</view>
+                  <text class="style-code">{{style.styleNumber}}</text>
+                </view>
+                <view class="style-money-col">
+                  <text class="style-money-label">款号应收</text>
+                  <text class="style-money-val">¥{{style.formattedReceivable || style.receivableText}}</text>
+                </view>
+              </view>
+
+              <!-- 款式备注（若有） -->
+              <view wx:if="{{style.note}}" class="style-mini-note" data-id="{{comp.companyId}}" data-style="{{style.styleNumber}}" data-company="{{comp.companyName}}" data-note="{{style.note}}" catchtap="openCompanyNote">
+                <text>📝 款号备注：{{style.note}}</text>
+              </view>
+
+              <!-- 款式规格明细表格 -->
+              <view class="style-spec-table">
+                <view class="spec-row" wx:for="{{style.itemDetails}}" wx:for-item="item" wx:for-index="itemIndex">
+                  <view class="spec-left">
+                    <text class="spec-tag">{{item.garment}}</text>
+                    <text class="spec-color">{{item.color}}</text>
+                  </view>
+                  <view class="spec-mid muted">
+                    <text>{{item.completedQuantity}} 件 × ¥{{item.unitPriceText}}</text>
+                    <text wx:if="{{item.orderQuantity}}" class="spec-order-qty">（单: {{item.orderQuantity}}）</text>
+                  </view>
+                  <view class="spec-right">
+                    <text class="spec-amount">¥{{item.formattedReceivable || item.receivableText}}</text>
+                  </view>
+                </view>
+              </view>
+
+              <!-- 款式子操作栏 -->
+              <view class="style-actions-bar">
+                <view class="mini-act-btn press-scale" data-row="{{style}}" catchtap="previewOrderImages">
+                  <text class="act-icon">📷</text>
+                  <text>图片</text>
+                </view>
+                <view class="mini-act-btn press-scale" data-row="{{style}}" catchtap="openEditCompanyPrice">
+                  <text class="act-icon">🏷️</text>
+                  <text>单价: ¥{{style.formattedCompanyUnitPrice}}</text>
+                </view>
+                <view class="mini-act-btn press-scale" data-id="{{comp.companyId}}" data-style="{{style.styleNumber}}" data-company="{{comp.companyName}}" data-note="{{style.note}}" catchtap="openCompanyNote">
+                  <text class="act-icon">📝</text>
+                  <text>{{style.note ? '改款备注' : '款备注'}}</text>
+                </view>
+                <view class="mini-act-btn danger-btn press-scale" data-row="{{style}}" catchtap="deleteCompanyOrder">
+                  <text class="act-icon">🗑️</text>
+                  <text>删除款</text>
+                </view>
+              </view>
+            </view>
+          </view>
+
+          <!-- 款式小计 + 杂项费用 + 公司总计 -->
+          <view wx:if="{{comp.open}}" class="company-summary-box">
+            <!-- 款式小计 -->
+            <view class="summary-row style-subtotal-row">
+              <text class="summary-label">款式小计</text>
+              <text class="summary-value">¥{{comp.formattedReceivable || comp.receivableText}}</text>
+            </view>
+
+            <!-- 其他费用区域（有杂项费用时显示） -->
+            <view wx:if="{{comp.miscFees && comp.miscFees.length > 0}}" class="misc-fees-section">
+              <view class="misc-fees-header">
+                <text class="misc-fees-title">其他费用</text>
+                <view class="add-misc-btn press-scale" data-company="{{comp.companyName}}" data-id="{{comp.companyId}}" catchtap="openAddMiscFee">
+                  <text>+ 添加</text>
+                </view>
+              </view>
+              <view class="misc-fee-list">
+                <view class="misc-fee-item" wx:for="{{comp.miscFees}}" wx:key="_id" wx:for-item="fee">
+                  <view class="misc-fee-info" data-fee="{{fee}}" data-company="{{comp.companyName}}" data-id="{{comp.companyId}}" catchtap="openEditMiscFee">
+                    <text class="misc-fee-name">{{fee.name}}</text>
+                    <text wx:if="{{fee.quantity != null && fee.unitPrice != null}}" class="misc-fee-detail muted">{{fee.quantity}} × ¥{{fee.unitPriceText}}</text>
+                    <text wx:if="{{fee.remark}}" class="misc-fee-remark muted">{{fee.remark}}</text>
+                  </view>
+                  <view class="misc-fee-amount">
+                    <text class="misc-fee-total">¥{{fee.totalAmountText}}</text>
+                    <view class="misc-fee-del press-scale" data-fee="{{fee}}" catchtap="deleteMiscFee">
+                      <text>🗑️</text>
+                    </view>
+                  </view>
+                </view>
+              </view>
+              <view class="summary-row misc-subtotal-row">
+                <text class="summary-label">费用小计</text>
+                <text class="summary-value">¥{{comp.miscFeesTotalText}}</text>
+              </view>
+            </view>
+
+            <!-- 没有杂项费用时，只显示添加按钮 -->
+            <view wx:else class="misc-fees-empty">
+              <view class="add-misc-btn press-scale" data-company="{{comp.companyName}}" data-id="{{comp.companyId}}" catchtap="openAddMiscFee">
+                <text>+ 添加其他费用</text>
+              </view>
+            </view>
+
+            <!-- 公司总计 -->
+            <view class="summary-row grand-total-row">
+              <text class="summary-label">公司总计</text>
+              <text class="summary-value grand-total-value">¥{{comp.grandTotalText || (comp.formattedReceivable || comp.receivableText)}}</text>
+            </view>
+          </view>
+
+          <!-- 底部对账操作栏：公司总备注 + 导出该公司全部对账单 -->
+          <view class="card-bottom-bar">
+            <view class="action-link-btn press-scale" data-id="{{comp.companyId}}" data-company="{{comp.companyName}}" data-name="{{comp.companyName}}" data-note="{{comp.note}}" catchtap="openCompanyNote">
+              <text class="link-icon">📝</text>
+              <text>{{comp.note ? '编辑公司备注' : '添加公司备注'}}</text>
+            </view>
+            <view 
+              class="action-link-btn primary-link press-scale {{isExporting && exportingKey==='company_' + (comp.companyId || comp.companyName) ? 'btn-loading' : ''}}" 
+              data-id="{{comp.companyId}}" 
+              data-name="{{comp.companyName}}" 
+              catchtap="exportCompany"
+            >
+              <text class="link-icon">📥</text>
+              <text>{{isExporting && exportingKey==='company_' + (comp.companyId || comp.companyName) ? '正在生成...' : '导出公司对账单'}}</text>
+            </view>
+          </view>
+        </view>
+
+        <!-- 公司对账空状态 -->
+        <view wx:if="{{!displayCompanyStatements.length}}" class="empty-state">
+          <view class="empty-state-icon">{{searchOpen ? '🔍' : '📊'}}</view>
+          <view class="empty-state-title">{{searchOpen ? '暂无匹配结果' : '本月暂无公司对账数据'}}</view>
+          <view class="empty-state-desc">{{searchOpen ? '试试更换关键词，或关闭搜索查看本月全部对账' : '生产单建立并完成工序后，将在此自动计算公司应收'}}</view>
+          <button wx:if="{{!searchOpen}}" class="empty-state-btn" bindtap="goCreateOrder">去查看生产单</button>
+        </view>
+        <!-- 底部占位：让最后一个卡片与滚动容器底缘保持安全距离，避免首次点击被吞 -->
+        <view class="scroll-bottom-spacer"></view>
+      </scroll-view>
+    </swiper-item>
+  </swiper>
+
+  <!-- ================= 自定义弹窗层（遮罩渐变 + 滑入/滑出动画） ================= -->
+
+  <!-- 1. 备注弹窗 -->
+  <view wx:if="{{showNoteModal}}" class="modal-mask {{modalClosing ? 'anim-mask-out' : 'anim-mask-in'}}">
+    <view class="modal-card {{modalClosing ? 'anim-modal-out' : 'anim-modal-in'}}" style="top: calc(50% - {{keyboardHeight / 2}}px); max-height: calc(75vh - {{keyboardHeight}}px);">
+      <view class="modal-head">
+        <text class="modal-title">📝 填写备注信息</text>
+        <view class="modal-close" bindtap="closeNoteModal">✕</view>
+      </view>
+      <view class="modal-sub">对象：{{noteTargetName}}</view>
+      <textarea 
+        class="note-textarea" 
+        value="{{noteContent}}" 
+        placeholder="例如：哪个款有返工30件补贴；哪个公司的货需要买额外的布料制作等..." 
+        maxlength="200" 
+        cursor-spacing="24"
+        bindinput="inputNoteContent"
+      />
+      <view class="modal-tip">填写为空并保存即为清除备注</view>
+      <view class="modal-actions">
+        <button class="modal-btn cancel-btn press-scale" bindtap="closeNoteModal">取消</button>
+        <button class="modal-btn confirm-btn press-scale" bindtap="saveNote">保存备注</button>
+      </view>
+    </view>
+  </view>
+
+  <!-- 2. 修改工票明细弹窗 -->
+  <view wx:if="{{showDetailModal}}" class="modal-mask {{modalClosing ? 'anim-mask-out' : 'anim-mask-in'}}">
+    <view class="modal-card {{modalClosing ? 'anim-modal-out' : 'anim-modal-in'}}" style="top: calc(50% - {{keyboardHeight / 2}}px); max-height: calc(75vh - {{keyboardHeight}}px);">
+      <view class="modal-head">
+        <text class="modal-title">✏️ 修改工票数据</text>
+        <view class="modal-close" bindtap="closeDetailModal">✕</view>
+      </view>
+      <view class="modal-sub">{{editingDetail.styleNumber}} · {{editingDetail.processName}}</view>
+      
+      <view class="modal-field">
+        <label class="modal-label">完成件数 (件)</label>
+        <input 
+          class="modal-input" 
+          type="digit" 
+          value="{{editQty}}" 
+          placeholder="请输入完成件数" 
+          cursor-spacing="24"
+          bindinput="inputDetailQty"
+        />
+      </view>
+      
+      <view class="modal-field">
+        <label class="modal-label">工序单价 (元/件)</label>
+        <input 
+          class="modal-input" 
+          type="digit" 
+          value="{{editPrice}}" 
+          placeholder="请输入工序单价" 
+          cursor-spacing="24"
+          bindinput="inputDetailPrice"
+        />
+      </view>
+
+      <view class="modal-calc-preview">
+        <text>计算小计金额：</text>
+        <text class="calc-highlight">¥{{editSubtotalText}}</text>
+      </view>
+
+      <view class="modal-actions">
+        <button class="modal-btn cancel-btn press-scale" bindtap="closeDetailModal">取消</button>
+        <button class="modal-btn confirm-btn press-scale" bindtap="saveEditDetail">确认修改</button>
+      </view>
+    </view>
+  </view>
+
+  <!-- 3. 修改公司单价弹窗 -->
+  <view wx:if="{{showPriceModal}}" class="modal-mask {{modalClosing ? 'anim-mask-out' : 'anim-mask-in'}}">
+    <view class="modal-card {{modalClosing ? 'anim-modal-out' : 'anim-modal-in'}}" style="top: calc(50% - {{keyboardHeight / 2}}px); max-height: calc(75vh - {{keyboardHeight}}px);">
+      <view class="modal-head">
+        <text class="modal-title">🏷️ 修改公司对账单价</text>
+        <view class="modal-close" bindtap="closePriceModal">✕</view>
+      </view>
+      <view class="modal-sub">{{editingCompanyRow.companyName}} · {{editingCompanyRow.styleNumber}}</view>
+      
+      <view class="modal-field">
+        <label class="modal-label">公司对账单价 (元/件)</label>
+        <input 
+          class="modal-input" 
+          type="digit" 
+          value="{{editCompanyPrice}}" 
+          placeholder="请输入对账单价" 
+          cursor-spacing="24"
+          bindinput="inputCompanyPrice"
+        />
+      </view>
+
+      <view class="modal-actions">
+        <button class="modal-btn cancel-btn press-scale" bindtap="closePriceModal">取消</button>
+        <button class="modal-btn confirm-btn press-scale" bindtap="saveCompanyPrice">保存单价</button>
+      </view>
+    </view>
+  </view>
+
+  <!-- 4. 工票单条备注弹窗 -->
+  <view wx:if="{{showDetailNoteModal}}" class="modal-mask {{modalClosing ? 'anim-mask-out' : 'anim-mask-in'}}">
+    <view class="modal-card {{modalClosing ? 'anim-modal-out' : 'anim-modal-in'}}" style="top: calc(50% - {{keyboardHeight / 2}}px); max-height: calc(75vh - {{keyboardHeight}}px);">
+      <view class="modal-head">
+        <text class="modal-title">📝 填写工票备注</text>
+        <view class="modal-close" bindtap="closeDetailNoteModal">✕</view>
+      </view>
+      <view class="modal-sub">{{editingDetailForNote.styleNumber}} · {{editingDetailForNote.processName}} · {{editingDetailForNote.garment}} {{editingDetailForNote.color}}</view>
+      <textarea 
+        class="note-textarea" 
+        value="{{detailNoteContent}}" 
+        placeholder="例如：返工30件、次品5件、客户特殊要求等..." 
+        maxlength="200" 
+        cursor-spacing="24"
+        bindinput="inputDetailNoteContent"
+      />
+      <view class="modal-tip">填写为空并保存即为清除备注</view>
+      <view class="modal-actions">
+        <button class="modal-btn cancel-btn press-scale" bindtap="closeDetailNoteModal">取消</button>
+        <button class="modal-btn confirm-btn press-scale" bindtap="saveDetailNote">保存备注</button>
+      </view>
+    </view>
+  </view>
+
+  <!-- 5. 自定义时间范围导出弹窗 -->
+  <view wx:if="{{showRangeModal}}" class="modal-mask {{modalClosing ? 'anim-mask-out' : 'anim-mask-in'}}">
+    <view class="modal-card {{modalClosing ? 'anim-modal-out' : 'anim-modal-in'}}" style="top: calc(50% - {{keyboardHeight / 2}}px); max-height: calc(75vh - {{keyboardHeight}}px);">
+      <view class="modal-head">
+        <text class="modal-title">📅 自定义时间导出</text>
+        <view class="modal-close" bindtap="closeRangeModal">✕</view>
+      </view>
+      <view class="modal-sub">选择起止日期，导出该时间段内的工资与对账报表</view>
+
+      <view class="modal-field">
+        <label class="modal-label">开始日期</label>
+        <picker mode="date" value="{{rangeStart}}" end="{{today}}" bindchange="pickRangeStart">
+          <view class="modal-input date-picker-display">{{rangeStart || '请选择开始日期'}}</view>
+        </picker>
+      </view>
+
+      <view class="modal-field">
+        <label class="modal-label">结束日期</label>
+        <picker mode="date" value="{{rangeEnd}}" start="{{rangeStart}}" end="{{today}}" bindchange="pickRangeEnd">
+          <view class="modal-input date-picker-display">{{rangeEnd || '请选择结束日期'}}</view>
+        </picker>
+      </view>
+
+      <view class="range-hint">系统将导出起止日期所在月份的整月数据</view>
+
+      <view class="modal-actions">
+        <button class="modal-btn cancel-btn press-scale" bindtap="closeRangeModal">取消</button>
+        <button class="modal-btn confirm-btn press-scale" bindtap="confirmRangeExport">开始导出</button>
+      </view>
+    </view>
+  </view>
+
+  <!-- 5. 杂项费用 添加/编辑弹窗 -->
+  <view wx:if="{{showMiscFeeModal}}" class="modal-mask {{modalClosing ? 'anim-mask-out' : 'anim-mask-in'}}" bindtap="closeMiscFeeModal">
+    <view class="modal-card {{modalClosing ? 'anim-modal-out' : 'anim-modal-in'}}" style="top: calc(50% - {{keyboardHeight / 2}}px); max-height: calc(80vh - {{keyboardHeight}}px);" catchtap="stopPropagation">
+      <view class="modal-head">
+        <text class="modal-title">{{editingMiscFee ? '✏️ 编辑杂项费用' : '➕ 添加杂项费用'}}</text>
+        <view class="modal-close" bindtap="closeMiscFeeModal">✕</view>
+      </view>
+      <view class="modal-sub">公司：{{miscFeeTargetCompany}} · {{month}}</view>
+
+      <scroll-view scroll-y class="modal-scroll">
+        <view class="modal-field">
+          <label class="modal-label">费用名称 <text class="required">*</text></label>
+          <input class="modal-input" placeholder="例如：返工费、快递费、代买捆条" value="{{miscFeeForm.name}}" data-field="name" bindinput="inputMiscFee" cursor-spacing="24" />
+        </view>
+
+        <view class="modal-field-row">
+          <view class="modal-field half">
+            <label class="modal-label">数量（选填）</label>
+            <input class="modal-input" type="digit" placeholder="例如：4" value="{{miscFeeForm.quantity}}" data-field="quantity" bindinput="inputMiscFee" cursor-spacing="24" />
+          </view>
+          <view class="modal-field half">
+            <label class="modal-label">单价（选填）</label>
+            <input class="modal-input" type="digit" placeholder="例如：15" value="{{miscFeeForm.unitPrice}}" data-field="unitPrice" bindinput="inputMiscFee" cursor-spacing="24" />
+          </view>
+        </view>
+
+        <view class="modal-field">
+          <label class="modal-label">总金额 <text class="required">*</text></label>
+          <input class="modal-input" type="digit" placeholder="数量×单价自动计算，也可手动修改" value="{{miscFeeForm.totalAmount}}" data-field="totalAmount" bindinput="inputMiscFee" cursor-spacing="24" />
+        </view>
+
+        <view class="modal-field">
+          <label class="modal-label">备注（选填）</label>
+          <input class="modal-input" placeholder="补充说明" value="{{miscFeeForm.remark}}" data-field="remark" bindinput="inputMiscFee" cursor-spacing="24" />
+        </view>
+      </scroll-view>
+
+      <view class="modal-actions">
+        <button class="modal-btn cancel-btn press-scale" bindtap="closeMiscFeeModal">取消</button>
+        <button class="modal-btn confirm-btn press-scale" bindtap="saveMiscFee">{{editingMiscFee ? '保存修改' : '确认添加'}}</button>
+      </view>
+    </view>
+  </view>
+</block>
+<block wx:else>
+  <view class="skeleton-wrap">
+    <view class="skeleton-bar" style="height: 80rpx; margin: 20rpx;"></view>
+    <view class="skeleton-bar" style="height: 120rpx; margin: 20rpx;"></view>
+    <view class="skeleton-bar" style="height: 120rpx; margin: 20rpx;"></view>
+    <view class="skeleton-bar" style="height: 120rpx; margin: 20rpx;"></view>
+  </view>
+</block>
+</view>

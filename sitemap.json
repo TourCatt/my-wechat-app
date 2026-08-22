@@ -1,0 +1,1 @@
+{ "desc": "工厂计件工资管理", "rules": [{ "action": "allow", "page": "*" }] }

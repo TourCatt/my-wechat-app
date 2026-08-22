@@ -1,0 +1,25 @@
+{
+  "_comment": "微信云开发自定义安全规则。请在云开发控制台为下列每个集合粘贴对应 read/write。本小程序仅管理员使用，必须允许所有已登录用户读写，禁止仅创建者可写。",
+  "format": "wechat-cloudbase-custom-security-rules",
+  "loginRequirement": "auth.openid != null",
+  "collections": {
+    "companies": { "read": true, "write": true },
+    "factories": { "read": true, "write": true },
+    "monthly_notes": { "read": true, "write": true },
+    "production_orders": { "read": true, "write": true },
+    "revoke_logs": { "read": true, "write": true },
+    "styles": { "read": true, "write": true },
+    "template_library": { "read": true, "write": true },
+    "wage_records": { "read": true, "write": true },
+    "work_details": { "read": true, "write": true },
+    "workers": { "read": true, "write": true }
+  },
+  "consolePasteRule": {
+    "read": true,
+    "write": true
+  },
+  "doNotUse": {
+    "creatorOnly": "doc._openid == auth.openid",
+    "reason": "仅创建者可写会导致其他管理员 update 返回 updated=0 / 权限不足"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "navigationBarTitleText": "新建生产单",
+  "enablePullDownRefresh": true,
+  "backgroundTextStyle": "dark",
+  "usingComponents": {
+    "size-picker": "/components/size-picker/size-picker"
+  }
+}

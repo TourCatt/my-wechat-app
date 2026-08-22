@@ -1,0 +1,21 @@
+<view class="bottom-tab-bar">
+  <!-- 滑动背景块（橙色背景 + 白色下划线），transform 位移实现 GPU 丝滑滑动；首次进入无动画直接到位 -->
+  <view class="nav-slider {{!animationReady ? 'tab-slider-no-transition' : ''}}" style="transform: translateX({{sliderOffset}}%);">
+    <view class="slider-line"></view>
+  </view>
+
+  <!-- Tab 文本层（z-index 在滑块之上） -->
+  <view class="nav-items">
+    <view
+      wx:for="{{list}}"
+      wx:key="pagePath"
+      class="nav-item {{selected === index ? 'active-text' : ''}} {{pressing[index] ? 'tap-pop' : ''}}"
+      data-index="{{index}}"
+      data-path="{{item.pagePath}}"
+      bindtap="handleTap"
+      bindanimationend="popEnd"
+    >
+      <text>{{item.text}}</text>
+    </view>
+  </view>
+</view>

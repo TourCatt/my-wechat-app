@@ -1,0 +1,55 @@
+<view class="page">
+  <view class="intro">
+    <view class="title">拍照识图</view>
+    <view class="muted">点击文字框或下方标签选择对应字段，确认后回填生产单。</view>
+  </view>
+
+  <!-- 图片区域 -->
+  <view class="frame" wx:if="{{imageUrl}}">
+    <image class="source-image" src="{{imageUrl}}" mode="widthFix"/>
+    <view class="ocr-layer">
+      <view wx:for="{{blocks}}" wx:key="id" 
+            class="ocr-block tag-{{item.tag}}"
+            style="left:{{item.left}}%;top:{{item.top}}%;width:{{item.width}}%;height:{{item.height}}%;"
+            data-id="{{item.id}}" bindtap="tagBlock">
+        <text>{{item.text}}</text>
+        <label wx:if="{{item.tag !== 'ignore'}}">{{item.tagLabel}}</label>
+      </view>
+    </view>
+  </view>
+  <view wx:else class="loading">正在准备图片…</view>
+
+  <!-- 快捷标记列表：按阅读顺序排列 -->
+  <view class="text-list-container" wx:if="{{blocks.length}}">
+    <view class="list-header">
+      <text class="list-title">快捷标记</text>
+      <text class="list-subtitle">点击下方文字直接分类</text>
+    </view>
+    
+    <view class="text-list-body">
+      <view wx:for="{{blocks}}" wx:key="id" 
+            class="text-item tag-{{item.tag}}" 
+            bindtap="tagBlock" 
+            data-id="{{item.id}}">
+        {{item.text}}
+      </view>
+    </view>
+  </view>
+
+  <!-- 底部统计与操作 -->
+  <view class="card guide">
+    <view class="guide-title">已标记字段</view>
+    <view class="tag-summary">
+      <text class="summary-company">公司 {{tagCount.company}}</text>
+      <text class="summary-style">款号 {{tagCount.style}}</text>
+      <text class="summary-quantity">件数 {{tagCount.quantity}}</text>
+      <text class="summary-price">单价 {{tagCount.price}}</text>
+    </view>
+    <view class="hint">未标记的文字框为灰色。点击任何框可修改或取消标记。</view>
+  </view>
+
+  <view class="bottom-actions">
+    <button class="secondary-btn" bindtap="retake">重新拍照</button>
+    <button class="primary-btn" bindtap="confirmExtract">确认提取</button>
+  </view>
+</view>

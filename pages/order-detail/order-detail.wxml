@@ -1,0 +1,164 @@
+<view class="page" wx:if="{{order}}">
+  <view class="order-hero">
+    <view class="eyebrow">PRODUCTION ORDER</view>
+    <view class="hero-title">{{order.styleNumber}}</view>
+    <view class="hero-company">{{companyName}} · 创建于 {{order.createDateText}}</view>
+    <text class="hero-status">{{order.status}}</text>
+  </view>
+
+  <view wx:if="{{loadNotice}}" class="notice">{{loadNotice}}</view>
+
+  <!-- 统计概览：等宽分布 + 主色高亮 -->
+  <view class="card overview card-item">
+    <view>
+      <text class="number">{{order.totalQuantity}}</text>
+      <text class="caption">额定总件数</text>
+    </view>
+    <view bindtap="openActualQtyEdit" class="actual-qty-cell">
+      <text class="number">{{order.actualCompletedQuantity}}</text>
+      <text class="caption">实际完成 ✏️</text>
+    </view>
+    <view>
+      <text class="number">¥{{order.companyUnitPriceText}}</text>
+      <text class="caption">公司结算单价</text>
+    </view>
+    <view>
+      <text class="number">{{processes.length}}</text>
+      <text class="caption">工序数量</text>
+    </view>
+  </view>
+
+  <view class="card card-item">
+    <view class="detail-title">产品明细 <text class="detail-sub">点击尺码数量可直接修改</text></view>
+    <view class="item-table">
+      <view class="table-row table-head">
+        <text>类型</text><text>颜色</text><text>数量</text>
+      </view>
+      <block wx:for="{{itemRows}}">
+        <view class="table-row">
+          <text>{{item.garment}}</text><text>{{item.color}}</text>
+          <view class="qty-cell">
+            <text>{{item.quantity}} 件</text>
+            <view class="delete-item-btn" data-index="{{index}}" catchtap="deleteItem">删除</view>
+          </view>
+        </view>
+        <view wx:if="{{item.sizeConfig && item.sizeConfig.sizes && item.sizeConfig.sizes.length}}" class="size-config-row">
+          <text class="size-config-label">{{item.sizeConfig.mode==='alpha'?'码数':'长度'}}：</text>
+          <view class="size-config-tags">
+            <view class="size-config-tag" wx:for="{{item.sizeConfig.sizes}}" wx:key="*this" wx:for-item="sz" wx:for-index="sizeIndex" data-row-index="{{index}}" data-size-index="{{sizeIndex}}" bindtap="openSizeEdit">
+              <text class="sz-name">{{sz}}{{item.sizeConfig.mode==='alpha'?'码':''}}</text>
+              <text class="sz-qty">{{item.sizeConfig.sizeQty[sz] || 0}}</text>
+            </view>
+          </view>
+        </view>
+      </block>
+      <view class="table-total"><text>合计</text><text>{{itemTotal}} 件</text></view>
+    </view>
+  </view>
+
+  <!-- 操作按钮组：统一尺寸/圆角/间距，删除用危险色 -->
+  <view class="card actions card-item">
+    <button size="mini" hover-class="btn-hover" bindtap="editOrder">编辑生产单</button>
+    <button size="mini" hover-class="btn-hover" bindtap="toggleStatus">{{order.status === '进行中' ? '标记已完成' : '重新进行中'}}</button>
+    <button size="mini" class="delete-order-btn" hover-class="btn-hover-danger" bindtap="deleteOrder">删除生产单</button>
+  </view>
+
+  <view class="section-title">工序进度 <text>点击工序分配工人</text></view>
+  <view
+    wx:for="{{processes}}"
+    wx:key="name"
+    class="card process card-item hoverable"
+    hover-class="item-hover"
+    hover-stay-time="120"
+    style="animation-delay: {{index * 0.05}}s;"
+    data-name="{{item.name}}"
+    bindtap="openProcess"
+  >
+    <view class="process-row">
+      <view class="process-name"><view class="dot"></view><text>{{item.name}}</text></view>
+      <view class="qty-compare">
+        <text class="actual-qty {{item.assigned < order.totalQuantity ? 'shortage' : ''}}">实际 {{item.assigned}}</text>
+        <text class="qty-sep">/</text>
+        <text class="rated-qty">额定 {{order.totalQuantity}} 件</text>
+        <text wx:if="{{item.assigned > order.totalQuantity}}" class="over-tag">超{{item.assigned - order.totalQuantity}}件</text>
+      </view>
+    </view>
+    <view class="size-breakdown" wx:if="{{item.sizeBreakdown}}">
+      <text wx:for="{{item.sizeBreakdown}}" wx:for-item="qty" wx:for-index="size" wx:key="size" class="size-tag">{{size}}:{{qty}}</text>
+    </view>
+  </view>
+
+  <!-- 空状态：图标 + 提示文字 -->
+  <view wx:if="{{!processes.length}}" class="empty-state">
+    <view class="empty-state-icon">🧵</view>
+    <view class="empty-state-title">暂无工序</view>
+    <view class="empty-state-desc">该生产单未生成工序快照，请检查所选工序模板</view>
+  </view>
+
+  <!-- 尺码数量编辑弹窗：遮罩渐变 + 底部滑入/滑出 -->
+  <view wx:if="{{showSizeEditModal}}" class="modal-mask {{modalClosing ? 'anim-mask-out' : 'anim-mask-in'}}">
+    <view class="size-edit-modal {{modalClosing ? 'anim-modal-out' : 'anim-modal-in'}}" style="top: calc(50% - {{keyboardHeight / 2}}px); max-height: calc(75vh - {{keyboardHeight}}px);">
+      <view class="modal-head">
+        <text>修改尺码数量</text>
+        <view class="close" bindtap="closeSizeEdit">×</view>
+      </view>
+      <view class="field">
+        <text class="label">尺码</text>
+        <view class="readonly">{{editingSizeKey}}</view>
+      </view>
+      <view class="field">
+        <text class="label">数量</text>
+        <input class="input" type="number" placeholder="请输入数量" value="{{sizeEditValue}}" cursor-spacing="24" bindinput="inputSizeEdit"/>
+      </view>
+      <view class="hint-tip">修改后将自动重新计算该行总数，并同步更新到生产单</view>
+      <button class="primary-btn modal-save" hover-class="btn-hover" bindtap="confirmSizeEdit">确认修改</button>
+    </view>
+  </view>
+
+  <!-- 实际完成数量调整弹窗 -->
+  <view wx:if="{{showActualQtyModal}}" class="modal-mask {{modalClosing ? 'anim-mask-out' : 'anim-mask-in'}}" bindtap="closeActualQtyModal">
+    <view class="actual-qty-modal {{modalClosing ? 'anim-modal-out' : 'anim-modal-in'}}" style="top: calc(50% - {{keyboardHeight / 2}}px); max-height: calc(80vh - {{keyboardHeight}}px);" catchtap="stopPropagation">
+      <view class="modal-head">
+        <text>调整实际完成数量</text>
+        <view class="close" bindtap="closeActualQtyModal">×</view>
+      </view>
+      <scroll-view scroll-y class="modal-scroll">
+        <view class="field">
+          <text class="label">额定总数（参考）</text>
+          <view class="readonly">{{order.totalQuantity}} 件</view>
+        </view>
+        <view class="field">
+          <text class="label">实际总数 <text class="required">*</text></text>
+          <input class="input" type="digit" placeholder="请输入实际完成总数" value="{{actualQtyForm.total}}" cursor-spacing="24" bindinput="inputActualTotal"/>
+        </view>
+
+        <!-- 按颜色/码数调整 -->
+        <block wx:for="{{itemRows}}" wx:key="color" wx:for-item="row">
+          <view class="actual-color-section">
+            <view class="actual-color-title">{{row.garment}} · {{row.color}}</view>
+            <view wx:if="{{actualQtyForm.colorData[row.color] && actualQtyForm.colorData[row.color].hasSizes}}">
+              <view class="actual-size-grid">
+                <view class="actual-size-item" wx:for="{{actualQtyForm.colorData[row.color].sizeList}}" wx:key="*this" wx:for-item="sz">
+                  <text class="actual-size-label">{{sz}}</text>
+                  <input class="actual-size-input" type="digit" value="{{actualQtyForm.colorData[row.color].sizes[sz]}}" data-color="{{row.color}}" data-size="{{sz}}" cursor-spacing="24" bindinput="inputActualSize"/>
+                </view>
+              </view>
+              <view class="field">
+                <text class="label">该颜色实际总数</text>
+                <input class="input" type="digit" value="{{actualQtyForm.colorData[row.color].total}}" data-color="{{row.color}}" cursor-spacing="24" bindinput="inputActualColorTotal"/>
+              </view>
+            </view>
+            <view wx:else>
+              <view class="field">
+                <text class="label">该颜色实际数量</text>
+                <input class="input" type="digit" value="{{actualQtyForm.colorData[row.color].total}}" data-color="{{row.color}}" cursor-spacing="24" bindinput="inputActualColorTotal"/>
+              </view>
+            </view>
+          </view>
+        </block>
+      </scroll-view>
+      <view class="hint-tip">实际数量允许超过额定数量；码数修改后自动计算该颜色总数</view>
+      <button class="primary-btn modal-save" hover-class="btn-hover" bindtap="saveActualQty">确认保存</button>
+    </view>
+  </view>
+</view>

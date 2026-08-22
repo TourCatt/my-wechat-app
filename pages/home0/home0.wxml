@@ -1,0 +1,17 @@
+<!-- 主内容区：生产单 / 汇总报表 / 基础资料 三个 Tab 左右滑动切换 -->
+<swiper
+  class="main-swiper"
+  current="{{currentTab}}"
+  duration="300"
+  bindchange="onSwiperChange"
+>
+  <swiper-item>
+    <index-page id="tab0" active="{{currentTab === 0}}" />
+  </swiper-item>
+  <swiper-item>
+    <reports-page id="tab1" active="{{currentTab === 1}}" />
+  </swiper-item>
+  <swiper-item>
+    <master-data-page id="tab2" active="{{currentTab === 2}}" />
+  </swiper-item>
+</swiper>

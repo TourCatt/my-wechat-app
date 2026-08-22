@@ -1,0 +1,175 @@
+<view class="comp-page">
+<block wx:if="{{contentReady}}">
+
+  <!-- ===== Hero 区域：标题左 + 月份选择器右 ===== -->
+  <view class="index-head">
+    <view class="head-left">
+      <view class="eyebrow">FACTORY WORKSPACE</view>
+      <view class="head-title">生产管理</view>
+      <view class="quote-row" bindtap="nextQuote">
+        <text class="quote-mark">"</text>
+        <text class="subtitle">{{dailyQuote}}</text>
+        <text class="quote-refresh">↻</text>
+      </view>
+    </view>
+    <!-- 与汇总报表完全相同的月份选择器 + 搜索入口 -->
+    <view class="head-right">
+      <picker mode="date" fields="month" value="{{activeMonth}}" end="{{todayMonth}}" bindchange="pickMonth">
+        <view class="month-picker press-scale">
+          <text class="picker-icon">📅</text>
+          <text class="month-text">{{activeMonth}}</text>
+          <text class="picker-arrow">▾</text>
+        </view>
+      </picker>
+      <view class="search-icon press-scale" bindtap="toggleSearch">{{searchOpen ? '✕' : '🔍'}}</view>
+    </view>
+  </view>
+
+  <!-- ===== 搜索面板（点击图标展开 / 收起） ===== -->
+  <view class="search-panel {{searchOpen ? 'expanded' : ''}}">
+    <view class="search-row">
+      <input
+        class="search-input"
+        placeholder="输入款号 / 公司名搜索"
+        value="{{searchKeyword}}"
+        confirm-type="search"
+        bindinput="onSearchInput"
+      />
+      <view class="search-scope-btn press-scale" bindtap="toggleSearchScope">{{searchScope === 'month' ? '当月' : '全局'}}</view>
+    </view>
+    <view class="filter-row">
+      <view class="filter-btn press-scale {{searchStatus === 'all' ? 'active' : ''}}" data-status="all" bindtap="pickSearchStatus">全部</view>
+      <view class="filter-btn press-scale {{searchStatus === '进行中' ? 'active' : ''}}" data-status="进行中" bindtap="pickSearchStatus">进行中</view>
+      <view class="filter-btn press-scale {{searchStatus === '已完成' ? 'active' : ''}}" data-status="已完成" bindtap="pickSearchStatus">已完成</view>
+    </view>
+    <view class="search-date-row" wx:if="{{searchScope === 'month'}}">
+      <picker mode="date" fields="month" value="{{activeMonth}}" end="{{todayMonth}}" bindchange="pickMonth">
+        <view class="search-date-display press-scale">日期：{{activeMonth}} ▾</view>
+      </picker>
+    </view>
+  </view>
+
+  <!-- ===== 内容区：独立纵向滚动 + 下拉刷新 ===== -->
+  <scroll-view
+    class="comp-scroll"
+    scroll-y
+    enhanced
+    refresher-enabled
+    refresher-triggered="{{refreshing}}"
+    bindrefresherrefresh="onPullRefresh"
+  >
+    <!-- 统计概览（点击卡片联动筛选下方列表，非弹窗） -->
+    <view class="summary">
+      <view class="stats-item press-scale {{activeFilter === 'all' ? 'active' : ''}}" data-filter="all" bindtap="pickStatus">
+        <text class="summary-number">{{stats.total}}</text>
+        <text class="summary-label">全部生产单</text>
+      </view>
+      <view class="stats-item press-scale {{activeFilter === 'inProgress' ? 'active' : ''}}" data-filter="inProgress" bindtap="pickStatus">
+        <text class="summary-number">{{stats.running}}</text>
+        <text class="summary-label">进行中</text>
+      </view>
+      <view class="stats-item press-scale {{activeFilter === 'completed' ? 'active' : ''}}" data-filter="completed" bindtap="pickStatus">
+        <text class="summary-number">{{stats.done}}</text>
+        <text class="summary-label">已完成</text>
+      </view>
+    </view>
+
+    <!-- 公司快筛（仅当前月有多公司时显示） -->
+    <scroll-view class="company-filter-bar" scroll-x enable-flex wx:if="{{companyFilter.length > 2}}">
+      <view
+        wx:for="{{companyFilter}}"
+        wx:key="id"
+        class="company-chip {{item.id === activeCompany ? 'company-chip-active' : ''}} press-scale"
+        data-id="{{item.id}}"
+        bindtap="selectCompany"
+      >{{item.name}}</view>
+    </scroll-view>
+
+    <!-- 生产单标题栏 -->
+    <view class="toolbar">
+      <view>
+        <text class="section-title">生产单</text>
+        <text class="muted small"> · {{grouped.length}} 家公司</text>
+      </view>
+      <button class="primary-btn add press-scale" bindtap="createOrder">＋ 新建</button>
+    </view>
+
+    <!-- 按公司聚合折叠列表 -->
+    <view wx:if="{{grouped.length}}">
+      <view
+        class="group-card card-item {{grp.open ? 'group-card-open' : ''}}"
+        wx:for="{{grouped}}"
+        wx:key="companyId"
+        wx:for-item="grp"
+        style="animation-delay: {{index * 0.08}}s;"
+      >
+        <!-- 公司大卡片头部（点击折叠/展开） -->
+        <view class="group-head press-scale" data-index="{{index}}" bindtap="toggleGroup">
+          <view class="group-avatar">
+            <text class="group-avatar-text">{{grp.avatarText}}</text>
+          </view>
+          <view class="group-info">
+            <view class="group-name-row">
+              <text class="group-name">{{grp.companyName}}</text>
+              <text class="group-tag">{{grp.styleCount}} 个款</text>
+            </view>
+            <view class="group-sub">
+              <text class="group-sub-item">合计 <text class="group-qty">{{grp.totalQty}}</text> 件</text>
+              <text class="group-sub-dot">·</text>
+              <text class="group-sub-item running-text">进行 {{grp.runningCount}}</text>
+              <text class="group-sub-dot">·</text>
+              <text class="group-sub-item done-text">完成 {{grp.doneCount}}</text>
+            </view>
+          </view>
+          <view class="group-chevron-wrap">
+            <text class="group-chevron {{grp.open ? 'rotate' : ''}}">▼</text>
+          </view>
+        </view>
+
+        <!-- 展开后每张生产单 -->
+        <view wx:if="{{grp.open}}" class="group-body">
+          <view
+            wx:for="{{grp.orders}}"
+            wx:key="_id"
+            wx:for-item="order"
+            wx:for-index="subIndex"
+            class="sub-order-card anim-pop-item hoverable"
+            hover-class="item-hover"
+            hover-stay-time="120"
+            style="animation-delay: {{subIndex * 0.05}}s;"
+            data-id="{{order._id}}"
+            bindtap="openOrder"
+          >
+            <view class="sub-order-top">
+              <view class="sub-style">{{order.styleNumber}}</view>
+              <text class="sub-status {{order.status === '已完成' ? 'done' : ''}}">{{order.status}}</text>
+            </view>
+            <view class="sub-order-bottom">
+              <text class="sub-info">总件数 <text class="sub-qty">{{order.totalQuantity}}</text> 件</text>
+              <text class="sub-date">{{order.dateText}}</text>
+              <text class="sub-arrow">详情 ›</text>
+            </view>
+          </view>
+        </view>
+      </view>
+    </view>
+
+    <!-- 空状态 -->
+    <view wx:else class="empty-state">
+      <view class="empty-state-icon">{{searchActive ? '🔍' : '📦'}}</view>
+      <view class="empty-state-title">{{searchActive ? '暂无匹配结果' : activeMonth + ' 暂无生产单'}}</view>
+      <view class="empty-state-desc">{{searchActive ? '试试更换关键词、状态，或切换到全局范围' : '可点击右上角月份切换，或新建一张生产单开始登记'}}</view>
+      <button wx:if="{{!searchActive}}" class="empty-state-btn" bindtap="createOrder">＋ 新建生产单</button>
+    </view>
+  </scroll-view>
+</block>
+<block wx:else>
+  <view class="skeleton-wrap">
+    <view class="skeleton-bar" style="height: 80rpx; margin: 20rpx;"></view>
+    <view class="skeleton-bar" style="height: 120rpx; margin: 20rpx;"></view>
+    <view class="skeleton-bar" style="height: 120rpx; margin: 20rpx;"></view>
+    <view class="skeleton-bar" style="height: 120rpx; margin: 20rpx;"></view>
+  </view>
+</block>
+
+</view>
