@@ -157,9 +157,10 @@ Page({
         anySizes: pairedCount > 0 || groups.some(g => g.pendingSizes.length || g.looseNumbers.length),
         debugText: (dedup.notes.length ? dedup.notes.join('\n') + '\n' : '') + buildDebugText(blocks, detected)
       };
+      patch.tagCount = { company: 0, style: 0, quantity: 0, price: 0, size: 0, number: 0 };
+      blocks.forEach(block => { if (patch.tagCount[block.tag] !== undefined) patch.tagCount[block.tag]++; });
       patch.validation = validate.validateOcrResult({ ...this.data, ...patch });
       this.setData(patch);
-      this.refreshCounts();
       if (pairedCount) {
         wx.showToast({ title: `自动配对 ${pairedCount} 个尺码`, icon: 'none' });
       } else if (pendingCount) {
