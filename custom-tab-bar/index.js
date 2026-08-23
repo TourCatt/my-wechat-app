@@ -10,6 +10,20 @@ Component({
       { pagePath: '/pages/home2/home2', text: '基础资料' }
     ]
   },
+  lifetimes: {
+    attached() {
+      // 跨页切换瞬间预读点击意图：避免新页面 tab bar 先高亮“生产单”再在
+      // home*.js 的 100ms setTimeout 里跳变到目标 tab
+      const pending = getApp() && getApp().globalData && getApp().globalData.pendingTabIndex;
+      if (typeof pending === 'number') {
+        this.setData({ selected: pending });
+      }
+    },
+    detached() {
+      // animationReady 的延迟回调在组件销毁后不得再 setData
+      if (this._animTimer) clearTimeout(this._animTimer);
+    }
+  },
   observers: {
     // 选中 Tab 变化 → 滑块偏移（0/100/200），translateX(%) 相对滑块自身宽度，恰为 1/3 步长
     selected(selected) {
@@ -17,7 +31,7 @@ Component({
       // 首次进入时 animationReady 为 false，滑块无动画直接到位；
       // 延迟 500ms 等页面渲染完成后再开启动画，避免冷启动时动画和初始化抢占资源
       if (!this.data.animationReady) {
-        setTimeout(() => {
+        this._animTimer = setTimeout(() => {
           this.setData({ animationReady: true });
         }, 500);
       }
@@ -43,7 +57,13 @@ Component({
       if (getApp() && getApp().globalData) {
         getApp().globalData.pendingTabIndex = index;
       }
-      wx.switchTab({ url: path });
+      wx.switchTab({
+        url: path,
+        fail: () => {
+          // 切换失败必须清掉意图标记，否则用户下次进入该页会被意外跳到这个 tab
+          if (getApp() && getApp().globalData) getApp().globalData.pendingTabIndex = undefined;
+        }
+      });
     },
     // 弹跳动画结束：清除按压类，保证下次点击能重新触发
     popEnd(e) {

@@ -22,7 +22,7 @@
   top: 8rpx;
   width: calc((100% - 16rpx) / 3);
   height: 84rpx;
-  background: #f08c47;
+  background: #D06E28;
   border-radius: 20rpx;
   transition: transform 0.25s cubic-bezier(0.25, 0.46, 0.45, 0.94);
   will-change: transform;
@@ -77,14 +77,14 @@
 }
 
 .nav-item text {
-  font-size: 30rpx;
-  color: #f08c47;
-  font-weight: 500;
+  font-size: 32rpx;
+  color: #5D4037;
+  font-weight: 600;
   transition: color 0.3s ease;
 }
 
 /* 选中态文字变白 */
 .nav-item.active-text text {
   color: #ffffff;
-  font-weight: 600;
+  font-weight: 700;
 }

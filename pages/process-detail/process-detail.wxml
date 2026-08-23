@@ -1,6 +1,5 @@
 <view class="page">
   <view class="process-hero">
-    <view class="eyebrow">PROCESS ASSIGNMENT</view>
     <view class="process-title">{{processName}}</view>
     <view class="process-tip">同一工人可在平车、打边等多道工序中分别登记。</view>
   </view>
@@ -26,7 +25,7 @@
     class="card record card-item hoverable"
     hover-class="item-hover"
     hover-stay-time="120"
-    style="animation-delay: {{index * 0.05}}s;"
+    style="animation-delay: {{(index < 8 ? index : 7) * 0.05}}s;"
   >
     <view class="record-head">
       <view class="avatar">{{item.workerName}}</view>
@@ -34,9 +33,9 @@
         <view class="worker">{{item.workerName}}</view>
         <view class="muted">{{item.garmentText}} · {{item.colorText}}</view>
         <view class="muted">{{item.completedQuantity}} 件 × ¥{{item.formattedUnitPrice}}</view>
-        <view wx:if="{{item.sizeDetails}}" class="size-detail-inline">
+        <view wx:if="{{item.sizeDetailList.length}}" class="size-detail-inline">
           <text class="size-prefix">└─</text>
-          <text wx:for="{{item.sizeDetails}}" wx:for-item="qty" wx:for-index="sz" wx:key="sz" class="size-tag-inline">{{sz}}:{{qty}}</text>
+          <text wx:for="{{item.sizeDetailList}}" wx:for-item="sd" wx:key="name" class="size-tag-inline">{{sd.name}}:{{sd.qty}}</text>
         </view>
       </view>
       <text class="subtotal">¥{{item.formattedSubtotal}}</text>
@@ -144,8 +143,8 @@
   </view>
 
   <!-- ========== 工人选择面板（独立弹层，z-index 高于表单弹窗；工人多时可滚动，无数量限制） ========== -->
-  <view wx:if="{{showWorkerPicker}}" class="worker-sheet-mask" catchtap="closeWorkerPicker">
-    <view class="worker-sheet" catchtap="stopPropagation">
+  <view wx:if="{{showWorkerPicker}}" class="worker-sheet-mask {{modalClosing ? 'anim-mask-out' : 'anim-mask-in'}}" catchtap="closeWorkerPicker">
+    <view class="worker-sheet {{modalClosing ? 'anim-modal-out' : 'anim-modal-in'}}" catchtap="stopPropagation">
       <view class="sheet-header">
         <text>选择工人</text>
         <view class="close" bindtap="closeWorkerPicker">×</view>

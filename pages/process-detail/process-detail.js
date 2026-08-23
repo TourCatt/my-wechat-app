@@ -1,6 +1,6 @@
 const app = getApp();
 const dbUtils = require('../../数据库工具类');
-const { accMul, accAdd, formatMoney } = require('../../utils/calc');
+const { formatMoney } = require('../../utils/calc');
 const GARMENTS = ['上衣', '裤子', '裙子', '外套', '其他'];
 
 Page({
@@ -45,22 +45,30 @@ Page({
     this.setData({ orderId: options.orderId, processName: decodeURIComponent(options.processName) });
     this.loadOrderConfig();
     this.load();
+    this._skipNextShowLoad = true; // onLoad 已加载，跳过紧随其后的首次 onShow 重复加载
     // 监听键盘高度变化，弹窗输入框防遮挡
+    // 注意：wx.onKeyboardHeightChange 无返回值，必须保存回调引用用 off 接口注销
     if (wx.onKeyboardHeightChange) {
-      this._keyboardListener = wx.onKeyboardHeightChange(res => {
+      this._kbCallback = res => {
         this.setData({ keyboardHeight: res.height || 0 });
-      });
+      };
+      wx.onKeyboardHeightChange(this._kbCallback);
     }
   },
   onUnload() {
     // 取消键盘监听
-    if (this._keyboardListener && this._keyboardListener.stop) {
-      this._keyboardListener.stop();
+    if (this._kbCallback && wx.offKeyboardHeightChange) {
+      wx.offKeyboardHeightChange(this._kbCallback);
+      this._kbCallback = null;
     }
     // 退出时自动检验分配情况（仅提醒，不拦截）
     this.checkAssignments();
   },
-  onShow() { if (this.data.orderId) this.load(); },
+  onShow() {
+    if (!this.data.orderId) return;
+    if (this._skipNextShowLoad) { this._skipNextShowLoad = false; return; }
+    this.load();
+  },
   onPullDownRefresh() {
     this.load().finally(() => wx.stopPullDownRefresh());
   },
@@ -68,11 +76,11 @@ Page({
   async load() {
     try {
       const db = app.globalData.db || wx.cloud.database();
-      const [records, workers] = await Promise.all([
-        dbUtils.getAll(db.collection('work_details').where({ orderId: this.data.orderId, processName: this.data.processName, isRevoked: false })),
-        dbUtils.getAll(db.collection('workers'))
+      const [records, { workers }] = await Promise.all([
+        dbUtils.getAll(() => db.collection('work_details').where({ orderId: this.data.orderId, processName: this.data.processName, isRevoked: false })),
+        dbUtils.getMasterData()
       ]);
-      const workerMap = Object.fromEntries(workers.data.map(x => [x._id, x.name]));
+      const workerMap = Object.fromEntries(workers.map(x => [x._id, x.name]));
       // 记录每条工票的版本号，用于编辑时乐观锁
       this.recordVersions = {};
       records.data.forEach(r => { this.recordVersions[r._id] = Number(r._version || 0); });
@@ -81,12 +89,14 @@ Page({
         workerName: workerMap[x.workerId] || '未知工人',
         garmentText: x.garment || '未填写类型',
         colorText: x.color || '未填写颜色',
+        // sizeDetails 是对象，对象遍历无法配 wx:key，转为数组渲染
+        sizeDetailList: Object.entries(x.sizeDetails || {}).map(([name, qty]) => ({ name, qty })),
         formattedUnitPrice: formatMoney(x.unitPrice),
         formattedSubtotal: formatMoney(x.subtotal)
       }));
       // 重建已占用集合：编辑中的记录本身不占用（允许它继续持有或放弃自己的尺码）
       const occupiedMap = this.buildOccupiedMap(mapped, this.data.editingRecordId);
-      const patch = { records: mapped, workers: workers.data, occupiedMap };
+      const patch = { records: mapped, workers, occupiedMap };
       // 若弹窗正开着且有当前颜色配置，同步刷新尺码标签状态（占用后立即置灰）
       if (this.data.showModal && this.data.currentColorConfig && this.data.currentColorConfig.sizes) {
         patch.sizeTags = this.buildSizeTags(this.data.currentColorConfig.sizes, this.data.currentColorConfig.mode, this.data.sizeList, occupiedMap, this.data.form.color);
@@ -128,9 +138,15 @@ Page({
       this.setData({
         colorList,
         colorSizeMap,
+        orderStatus: order.status || '',
+        configError: false,
         orderTotalQuantity: Number(order.totalQuantity) || items.reduce((s, i) => s + (Number(i.quantity) || 0), 0)
       });
-    } catch (e) { console.warn('加载生产单配置失败', e); }
+    } catch (e) {
+      // 配置加载失败时置标记：数量校验/退出提醒依赖订单配置，此时不可给出误导性的"匹配/不匹配"结论
+      this.setData({ configError: true });
+      console.warn('加载生产单配置失败', e);
+    }
   },
 
   inputPrice(e) { this.setData({ unitPrice: e.detail.value }); },
@@ -166,11 +182,11 @@ Page({
     });
   },
 
-  // 从当前 sizeList 重建 sizeTags（toggleSize/编辑后调用）
+  // 从当前 sizeList 重建 sizeTags（toggleSize/编辑后调用）；渲染完整 sizeList 以覆盖历史额外尺码
   _refreshSizeTags() {
     const cfg = this.data.currentColorConfig;
-    if (!cfg || !cfg.sizes) return;
-    const sizeTags = this.buildSizeTags(cfg.sizes, cfg.mode || 'alpha', this.data.sizeList, this.data.occupiedMap, this.data.form.color);
+    if (!cfg || !cfg.sizes || !this.data.sizeList) return;
+    const sizeTags = this.buildSizeTags(this.data.sizeList.map(x => x.name), cfg.mode || 'alpha', this.data.sizeList, this.data.occupiedMap, this.data.form.color);
     this.setData({ sizeTags });
   },
 
@@ -189,6 +205,19 @@ Page({
       wx.showModal({ title: '还没有工人', content: '请先创建工人档案，再返回本工序添加。', confirmText: '去创建', success: r => r.confirm && this.openWorkerManager() });
       return;
     }
+    // 软提醒：订单已标记完成仍允许录入，但先警示（业务确认：警示不拦截）
+    if (this.data.orderStatus === '已完成') {
+      return wx.showModal({
+        title: '⚠️ 该订单已标记完成',
+        content: '此生产单状态为"已完成"。如需继续录入工票，请确认操作无误。',
+        confirmText: '继续录入',
+        cancelText: '取消',
+        success: r => r.confirm && this._openAddModalInner()
+      });
+    }
+    this._openAddModalInner();
+  },
+  _openAddModalInner() {
     this.setData({
       showModal: true,
       modalClosing: false,
@@ -218,7 +247,19 @@ Page({
     const id = e.currentTarget.dataset.id;
     const record = this.data.records.find(x => x._id === id);
     if (!record) return;
-
+    // 软提醒：订单已标记完成仍允许修改，但先警示（业务确认：警示不拦截）
+    if (this.data.orderStatus === '已完成') {
+      return wx.showModal({
+        title: '⚠️ 该订单已标记完成',
+        content: '此生产单状态为"已完成"。如需修改工票，请确认操作无误。',
+        confirmText: '继续修改',
+        cancelText: '取消',
+        success: r => r.confirm && this._openEditModalInner(id, record)
+      });
+    }
+    this._openEditModalInner(id, record);
+  },
+  _openEditModalInner(id, record) {
     const cfg = this.data.colorSizeMap[record.color] || {};
     const cfgSizes = cfg.sizes || [];
     const cfgPresets = cfg.sizeQty || {};
@@ -250,10 +291,10 @@ Page({
       });
     }
 
-    // 构建占用映射和尺码标签
+    // 构建占用映射和尺码标签（渲染完整 sizeList，含订单配置之外的历史尺码，否则无法取消勾选）
     const occupiedMap = this.buildOccupiedMap(this.data.records, id);
     const sizeTags = this.buildSizeTags(
-      cfgSizes.length ? cfgSizes : sizeList.map(x => x.name),
+      sizeList.map(x => x.name),
       cfg.mode || 'alpha',
       sizeList,
       occupiedMap,
@@ -272,6 +313,10 @@ Page({
       total = Number(record.completedQuantity) || 0;
     }
 
+    // 自定义类型（不在预设 GARMENTS 中）回退为"其他"+回填自定义输入框，
+    // 否则 picker 显示自定义名但选中项错位指向"上衣"
+    const gi = GARMENTS.indexOf(record.garment);
+
     this.setData({
       showModal: true,
       modalClosing: false,
@@ -283,9 +328,9 @@ Page({
         workerName: record.workerName,
         unitPrice: String(record.unitPrice),
         completedQuantity: total,
-        garment: record.garment || '上衣',
-        garmentIndex: GARMENTS.indexOf(record.garment) >= 0 ? GARMENTS.indexOf(record.garment) : 0,
-        customGarment: record.customGarment || '',
+        garment: gi >= 0 ? record.garment : '其他',
+        garmentIndex: gi >= 0 ? gi : 4,
+        customGarment: gi >= 0 ? '' : (record.garment || ''),
         color: record.color || ''
       },
       colorIndex: this.data.colorList.indexOf(record.color),
@@ -316,10 +361,14 @@ Page({
       toast('暂无工人，请先新建工人');
       return;
     }
-    this.setData({ showWorkerPicker: true });
+    this.setData({ showWorkerPicker: true, modalClosing: false });
   },
   closeWorkerPicker() {
-    this.setData({ showWorkerPicker: false });
+    if (this.data.modalClosing) return;
+    this.setData({ modalClosing: true });
+    setTimeout(() => {
+      this.setData({ showWorkerPicker: false, modalClosing: false });
+    }, 220);
   },
   pickWorker(e) {
     const { id, name } = e.currentTarget.dataset;
@@ -382,9 +431,9 @@ Page({
       sizePresets,
       sizeTags
     };
-    if (!this.data.form.completedQuantity) {
-      patch['form.completedQuantity'] = total > 0 ? total : '';
-    }
+    // 完成件数输入框为程序填写（disabled），换颜色时始终按新颜色重算，
+    // 避免编辑时残留旧颜色的数值被一并保存
+    patch['form.completedQuantity'] = total > 0 ? total : '';
     this.setData(patch, () => {
       // 弹出尺码选择区后，延迟等 DOM 更新再滚动回顶部，避免被顶上去看不到上部字段
       setTimeout(() => {
@@ -451,8 +500,6 @@ Page({
     const unitPrice = Number(f.unitPrice);
     const completedQuantity = Number(f.completedQuantity);
     const garment = f.garment === '其他' ? (f.customGarment || '').trim() : f.garment;
-    // 精确金额：避免 81 件 × ¥2.3 = 186.29999999999998 之类的浮点误差
-    const subtotal = accMul(completedQuantity, unitPrice);
 
     if (!f.workerId) return toast('请选择工人');
     if (!Number.isFinite(unitPrice) || unitPrice <= 0) return toast('请填写正确的单价');
@@ -478,15 +525,16 @@ Page({
 
     // ====== 单条记录校验：尺码之和 = 完成件数 ======
     const { currentColorConfig, sizeList, sizeQuantities } = this.data;
-    const selectedNames = sizeList.filter(s => s.selected).map(s => s.name);
     let sizeDetails = null;
     if (currentColorConfig && currentColorConfig.sizes && currentColorConfig.sizes.length > 0) {
       sizeDetails = {};
       let sum = 0;
-      currentColorConfig.sizes.forEach(s => {
-        if (selectedNames.includes(s)) {
-          const n = Number(sizeQuantities[s]) || 0;
-          if (n > 0) sizeDetails[s] = n;
+      // 按 sizeList 求和（含订单配置之外的历史尺码），与 calculateTotal 的口径一致，
+      // 否则订单后来删掉某尺码后，旧工票会因两边口径不同永远无法通过校验
+      sizeList.forEach(s => {
+        if (s.selected) {
+          const n = Number(sizeQuantities[s.name]) || 0;
+          if (n > 0) sizeDetails[s.name] = n;
           sum += n;
         }
       });
@@ -507,23 +555,27 @@ Page({
       wx.showLoading({ title: '保存中' });
 
       if (this.data.isEditMode) {
-        // 编辑模式：冲正旧记录（乐观锁），生成新记录
+        // 编辑模式：云函数在事务内完成“作废旧记录 + 写入新记录”，
+        // 任一步失败整体回滚，避免旧记录已作废而新记录写入失败导致工票丢失
         const old = this.data.records.find(x => x._id === this.data.editingRecordId);
         if (!old) throw new Error('未找到原工票');
-        const oldVersion = this.recordVersions[old._id] || 0;
-        const log = await dbUtils.addDocument('revoke_logs', {
-          originalDetailId: old._id,
-          modifyType: '修改工票',
-          oldValue: JSON.stringify({ workerId: old.workerId, garment: old.garment, color: old.color, completedQuantity: old.completedQuantity, unitPrice: old.unitPrice, sizeDetails: old.sizeDetails }),
-          newValue: JSON.stringify({ workerId: f.workerId, garment, color: f.color.trim(), completedQuantity, unitPrice, sizeDetails }),
-          operator: '管理员',
-          operateTime: new Date()
+        const editResult = await wx.cloud.callFunction({
+          name: 'workDetailService',
+          data: {
+            action: 'edit',
+            oldId: old._id,
+            expectedVersion: this.recordVersions[old._id] || 0,
+            data: {
+              workerId: f.workerId, workerName: f.workerName || '',
+              completedQuantity, unitPrice,
+              garment, color: f.color.trim(),
+              sizeDetails
+            }
+          }
         });
-        // 冲正旧记录：使用乐观锁，避免并发冲突
-        try {
-          await dbUtils.updateWithVersion('work_details', old._id, oldVersion, { isRevoked: true, revokeRecordId: log._id });
-        } catch (conflictErr) {
-          if (dbUtils.isConflict(conflictErr)) {
+        const editRes = editResult.result || {};
+        if (editRes.success === false) {
+          if (editRes.code === 'CONFLICT') {
             wx.showModal({
               title: '数据已被他人修改',
               content: '这条工票刚刚被另一位管理员修改过，为避免覆盖，请刷新后重试。',
@@ -532,29 +584,12 @@ Page({
             });
             return;
           }
-          throw conflictErr;
-        }
-        // 编辑模式新增替代记录：也走云函数做查重
-        const editAddResult = await wx.cloud.callFunction({
-          name: 'workDetailService',
-          data: {
-            action: 'add',
-            data: {
-              orderId: old.orderId, processName: old.processName, workerId: f.workerId,
-              completedQuantity, unitPrice, subtotal,
-              garment, color: f.color.trim(),
-              sizeDetails, workerName: f.workerName || ''
-            }
-          }
-        });
-        const editRes = editAddResult.result || {};
-        if (editRes.success === false) {
           wx.showModal({ title: '修改失败', content: editRes.message || '写入失败', showCancel: false });
           return;
         }
         wx.showToast({ title: '修改成功' });
       } else {
-        // 新增模式：通过云函数写入（后端做幂等查重，防重复提交）
+        // 新增模式：通过云函数写入（确定性 _id 原子防重，金额由服务端计算）
         const addResult = await wx.cloud.callFunction({
           name: 'workDetailService',
           data: {
@@ -562,7 +597,7 @@ Page({
             data: {
               orderId: this.data.orderId, processName: this.data.processName,
               workerId: f.workerId, completedQuantity, unitPrice,
-              subtotal, garment, color: f.color.trim(),
+              garment, color: f.color.trim(),
               sizeDetails, workerName: f.workerName || ''
             }
           }
@@ -588,6 +623,13 @@ Page({
 
   // ========== 全局总量校验 ==========
   checkTotal() {
+    if (this.data.configError) {
+      return wx.showModal({
+        title: '⚠️ 订单配置未加载',
+        content: '订单颜色/尺码配置加载失败，无法准确校验数量。请下拉刷新页面后重试。',
+        showCancel: false
+      });
+    }
     const records = this.data.records;
     const totalInput = records.reduce((sum, r) => sum + (Number(r.completedQuantity) || 0), 0);
     const orderTotal = this.data.orderTotalQuantity;
@@ -617,6 +659,7 @@ Page({
   // 冲正删除
   async revokeRecord(e) {
     const old = this.data.records.find(x => x._id === e.currentTarget.dataset.id);
+    if (!old) return toast('该工票已不存在，请刷新列表');
     const ok = await confirm('确认删除此工票？'); if (!ok) return;
     try {
       const oldVersion = this.recordVersions[old._id] || 0;

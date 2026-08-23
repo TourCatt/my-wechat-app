@@ -4,7 +4,6 @@
   <!-- ===== Hero 区域：标题左 + 月份选择器右 ===== -->
   <view class="index-head">
     <view class="head-left">
-      <view class="eyebrow">FACTORY WORKSPACE</view>
       <view class="head-title">生产管理</view>
       <view class="quote-row" bindtap="nextQuote">
         <text class="quote-mark">"</text>
@@ -101,7 +100,7 @@
         wx:for="{{grouped}}"
         wx:key="companyId"
         wx:for-item="grp"
-        style="animation-delay: {{index * 0.08}}s;"
+        style="animation-delay: {{(index < 8 ? index : 7) * 0.08}}s;"
       >
         <!-- 公司大卡片头部（点击折叠/展开） -->
         <view class="group-head press-scale" data-index="{{index}}" bindtap="toggleGroup">
@@ -136,7 +135,7 @@
             class="sub-order-card anim-pop-item hoverable"
             hover-class="item-hover"
             hover-stay-time="120"
-            style="animation-delay: {{subIndex * 0.05}}s;"
+            style="animation-delay: {{(subIndex < 8 ? subIndex : 7) * 0.05}}s;"
             data-id="{{order._id}}"
             bindtap="openOrder"
           >

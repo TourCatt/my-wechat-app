@@ -4,7 +4,6 @@
   <!-- 顶部标题与月份选择器 -->
   <view class="report-head">
     <view class="head-left">
-      <view class="eyebrow">BUSINESS REPORT</view>
       <view class="title">汇总报表</view>
     </view>
     <view class="head-right">
@@ -94,7 +93,7 @@
             </view>
           </view>
           <view class="banner-right">
-            <text class="banner-count {{statsBounce ? 'num-bounce' : ''}}">{{activeGlobalSearch ? displayGlobalResults.length : workerSummary.length}}</text>
+            <text class="banner-count {{statsBounce ? 'num-bounce' : ''}}">{{activeGlobalSearch ? displayGlobalResults.length : displayWorkerSummary.length}}</text>
             <text class="banner-unit">位工人</text>
           </view>
         </view>
@@ -159,7 +158,7 @@
                 <text class="style-group-count">{{group.count}} 条工序</text>
               </view>
               <block wx:for="{{group.items}}" wx:key="detailId" wx:for-item="detail" wx:for-index="detailIndex">
-                <view wx:if="{{group.expanded || detailIndex < 3}}" class="detail-line hoverable anim-pop-item" hover-class="item-hover" hover-stay-time="120" style="animation-delay: {{detailIndex * 0.04}}s;">
+                <view wx:if="{{group.expanded || detailIndex < 3}}" class="detail-line hoverable anim-pop-item" hover-class="item-hover" hover-stay-time="120" style="animation-delay: {{(detailIndex < 10 ? detailIndex : 9) * 0.04}}s;">
                   <view class="line-left">
                     <view class="line-style-row">
                       <text class="line-style">{{detail.styleNumber}}</text>
@@ -172,9 +171,9 @@
                       <text class="remark-icon">📝</text>
                       <text class="remark-text">{{detail.remark}}</text>
                     </view>
-                    <view wx:if="{{detail.sizeDetails}}" class="size-detail-row">
+                    <view wx:if="{{detail.sizeDetailList.length}}" class="size-detail-row">
                       <text class="size-prefix">└─</text>
-                      <text wx:for="{{detail.sizeDetails}}" wx:for-item="qty" wx:for-index="size" wx:key="size" class="size-tag">{{size}}:{{qty}}</text>
+                      <text wx:for="{{detail.sizeDetailList}}" wx:for-item="sd" wx:key="name" class="size-tag">{{sd.name}}:{{sd.qty}}</text>
                     </view>
                   </view>
                   <view class="line-right">
@@ -239,8 +238,8 @@
           </view>
         </view>
 
-        <!-- 工人列表空状态 -->
-        <view wx:if="{{activeGlobalSearch ? !displayGlobalResults.length : !displayWorkerSummary.length}}" class="empty-state">
+        <!-- 工人列表空状态（加载中不显示，避免与骨架屏同时出现） -->
+        <view wx:if="{{!isLoading && (activeGlobalSearch ? !displayGlobalResults.length : !displayWorkerSummary.length)}}" class="empty-state">
           <view class="empty-state-icon">{{activeGlobalSearch ? '🔍' : (searchOpen ? '🔍' : '📂')}}</view>
           <view class="empty-state-title">{{activeGlobalSearch ? '暂无匹配的工人记录' : (searchOpen ? '暂无匹配结果' : '本月暂无工票工资数据')}}</view>
           <view class="empty-state-desc">{{activeGlobalSearch ? '换个关键词试试，或切换到「当月」范围查看本月数据' : (searchOpen ? '试试更换关键词，或关闭搜索查看本月全部工人' : '工人在生产单中录入工票后，系统将在此自动汇总核算')}}</view>
@@ -271,7 +270,7 @@
             </view>
           </view>
           <view class="banner-right">
-            <text class="banner-count {{statsBounce ? 'num-bounce' : ''}}">{{companyStatements.length}}</text>
+            <text class="banner-count {{statsBounce ? 'num-bounce' : ''}}">{{displayCompanyStatements.length}}</text>
             <text class="banner-unit">个对账款号</text>
           </view>
         </view>
@@ -330,7 +329,7 @@
             </view>
 
             <!-- 每一个款式弹出的子卡片 -->
-            <view class="style-sub-card anim-pop-item" wx:for="{{comp.styles}}" wx:key="orderId" wx:for-item="style" wx:for-index="styleIndex" style="animation-delay: {{styleIndex * 0.05}}s;">
+            <view class="style-sub-card anim-pop-item" wx:for="{{comp.styles}}" wx:key="orderId" wx:for-item="style" wx:for-index="styleIndex" style="animation-delay: {{(styleIndex < 8 ? styleIndex : 7) * 0.05}}s;">
               <view class="style-sub-head">
                 <view class="style-title-col">
                   <view class="style-code-badge">款号</view>
@@ -349,7 +348,7 @@
 
               <!-- 款式规格明细表格 -->
               <view class="style-spec-table">
-                <view class="spec-row" wx:for="{{style.itemDetails}}" wx:for-item="item" wx:for-index="itemIndex">
+                <view class="spec-row" wx:for="{{style.itemDetails}}" wx:for-item="item" wx:for-index="itemIndex" wx:key="key">
                   <view class="spec-left">
                     <text class="spec-tag">{{item.garment}}</text>
                     <text class="spec-color">{{item.color}}</text>
@@ -455,8 +454,8 @@
           </view>
         </view>
 
-        <!-- 公司对账空状态 -->
-        <view wx:if="{{!displayCompanyStatements.length}}" class="empty-state">
+        <!-- 公司对账空状态（加载中不显示，避免与骨架屏同时出现） -->
+        <view wx:if="{{!isLoading && !displayCompanyStatements.length}}" class="empty-state">
           <view class="empty-state-icon">{{searchOpen ? '🔍' : '📊'}}</view>
           <view class="empty-state-title">{{searchOpen ? '暂无匹配结果' : '本月暂无公司对账数据'}}</view>
           <view class="empty-state-desc">{{searchOpen ? '试试更换关键词，或关闭搜索查看本月全部对账' : '生产单建立并完成工序后，将在此自动计算公司应收'}}</view>
@@ -471,8 +470,8 @@
   <!-- ================= 自定义弹窗层（遮罩渐变 + 滑入/滑出动画） ================= -->
 
   <!-- 1. 备注弹窗 -->
-  <view wx:if="{{showNoteModal}}" class="modal-mask {{modalClosing ? 'anim-mask-out' : 'anim-mask-in'}}">
-    <view class="modal-card {{modalClosing ? 'anim-modal-out' : 'anim-modal-in'}}" style="top: calc(50% - {{keyboardHeight / 2}}px); max-height: calc(75vh - {{keyboardHeight}}px);">
+  <view wx:if="{{showNoteModal}}" class="modal-mask {{modalClosing ? 'anim-mask-out' : 'anim-mask-in'}}" bindtap="closeNoteModal">
+    <view class="modal-card {{modalClosing ? 'anim-modal-out' : 'anim-modal-in'}}" style="top: calc(50% - {{keyboardHeight / 2}}px); max-height: calc(75vh - {{keyboardHeight}}px);" catchtap="stopPropagation">
       <view class="modal-head">
         <text class="modal-title">📝 填写备注信息</text>
         <view class="modal-close" bindtap="closeNoteModal">✕</view>
@@ -495,8 +494,8 @@
   </view>
 
   <!-- 2. 修改工票明细弹窗 -->
-  <view wx:if="{{showDetailModal}}" class="modal-mask {{modalClosing ? 'anim-mask-out' : 'anim-mask-in'}}">
-    <view class="modal-card {{modalClosing ? 'anim-modal-out' : 'anim-modal-in'}}" style="top: calc(50% - {{keyboardHeight / 2}}px); max-height: calc(75vh - {{keyboardHeight}}px);">
+  <view wx:if="{{showDetailModal}}" class="modal-mask {{modalClosing ? 'anim-mask-out' : 'anim-mask-in'}}" bindtap="closeDetailModal">
+    <view class="modal-card {{modalClosing ? 'anim-modal-out' : 'anim-modal-in'}}" style="top: calc(50% - {{keyboardHeight / 2}}px); max-height: calc(75vh - {{keyboardHeight}}px);" catchtap="stopPropagation">
       <view class="modal-head">
         <text class="modal-title">✏️ 修改工票数据</text>
         <view class="modal-close" bindtap="closeDetailModal">✕</view>
@@ -540,8 +539,8 @@
   </view>
 
   <!-- 3. 修改公司单价弹窗 -->
-  <view wx:if="{{showPriceModal}}" class="modal-mask {{modalClosing ? 'anim-mask-out' : 'anim-mask-in'}}">
-    <view class="modal-card {{modalClosing ? 'anim-modal-out' : 'anim-modal-in'}}" style="top: calc(50% - {{keyboardHeight / 2}}px); max-height: calc(75vh - {{keyboardHeight}}px);">
+  <view wx:if="{{showPriceModal}}" class="modal-mask {{modalClosing ? 'anim-mask-out' : 'anim-mask-in'}}" bindtap="closePriceModal">
+    <view class="modal-card {{modalClosing ? 'anim-modal-out' : 'anim-modal-in'}}" style="top: calc(50% - {{keyboardHeight / 2}}px); max-height: calc(75vh - {{keyboardHeight}}px);" catchtap="stopPropagation">
       <view class="modal-head">
         <text class="modal-title">🏷️ 修改公司对账单价</text>
         <view class="modal-close" bindtap="closePriceModal">✕</view>
@@ -568,8 +567,8 @@
   </view>
 
   <!-- 4. 工票单条备注弹窗 -->
-  <view wx:if="{{showDetailNoteModal}}" class="modal-mask {{modalClosing ? 'anim-mask-out' : 'anim-mask-in'}}">
-    <view class="modal-card {{modalClosing ? 'anim-modal-out' : 'anim-modal-in'}}" style="top: calc(50% - {{keyboardHeight / 2}}px); max-height: calc(75vh - {{keyboardHeight}}px);">
+  <view wx:if="{{showDetailNoteModal}}" class="modal-mask {{modalClosing ? 'anim-mask-out' : 'anim-mask-in'}}" bindtap="closeDetailNoteModal">
+    <view class="modal-card {{modalClosing ? 'anim-modal-out' : 'anim-modal-in'}}" style="top: calc(50% - {{keyboardHeight / 2}}px); max-height: calc(75vh - {{keyboardHeight}}px);" catchtap="stopPropagation">
       <view class="modal-head">
         <text class="modal-title">📝 填写工票备注</text>
         <view class="modal-close" bindtap="closeDetailNoteModal">✕</view>
@@ -592,8 +591,8 @@
   </view>
 
   <!-- 5. 自定义时间范围导出弹窗 -->
-  <view wx:if="{{showRangeModal}}" class="modal-mask {{modalClosing ? 'anim-mask-out' : 'anim-mask-in'}}">
-    <view class="modal-card {{modalClosing ? 'anim-modal-out' : 'anim-modal-in'}}" style="top: calc(50% - {{keyboardHeight / 2}}px); max-height: calc(75vh - {{keyboardHeight}}px);">
+  <view wx:if="{{showRangeModal}}" class="modal-mask {{modalClosing ? 'anim-mask-out' : 'anim-mask-in'}}" bindtap="closeRangeModal">
+    <view class="modal-card {{modalClosing ? 'anim-modal-out' : 'anim-modal-in'}}" style="top: calc(50% - {{keyboardHeight / 2}}px); max-height: calc(75vh - {{keyboardHeight}}px);" catchtap="stopPropagation">
       <view class="modal-head">
         <text class="modal-title">📅 自定义时间导出</text>
         <view class="modal-close" bindtap="closeRangeModal">✕</view>

@@ -7,7 +7,9 @@
       { "type": "file", "value": "数据库权限检查报告.md" },
       { "type": "file", "value": "UI与数据库全面优化报告.md" },
       { "type": "file", "value": "security_rules.json" },
-      { "type": "folder", "value": "scripts" }
+      { "type": "folder", "value": "scripts" },
+      { "type": "folder", "value": "_deprecated" },
+      { "type": "folder", "value": ".zcode" }
     ],
     "include": []
   },
@@ -45,6 +47,5 @@
   "cloudfunctionRoot": "cloudfunctions/",
   "simulatorPluginLibVersion": {},
   "editorSetting": {},
-  "cloudfunctionTemplateRoot": "cloudfunctionTemplate/",
   "cloud": true
 }

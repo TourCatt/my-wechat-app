@@ -26,16 +26,89 @@ function formatDate(value) {
   return Number.isNaN(d.getTime()) ? '' : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-async function getAll(query) {
-  const all = [];
-  let skip = 0;
-  while (true) {
-    const page = await query.skip(skip).limit(100).get();
-    all.push(...page.data);
-    if (page.data.length < 100) break;
-    skip += 100;
+// 小程序端 get() 单次上限为 20 条（100 是云函数端的限额）：
+// limit(100) 会被钳制为 20，若按 100 判断翻页结束会永远提前退出、静默丢数据。
+const CLIENT_PAGE_SIZE = 20;
+
+// 全量分页拉取。推荐传入"查询工厂"（每次调用返回全新 Query），可安全并发翻页：
+//   getAll(() => db.collection('x').where({...}).orderBy(...))
+// 并发策略：count 与首页同时发出 → 剩余页按 5 页/批并发，把 N 次串行往返压缩为
+// 约 1 + ceil((页数-1)/5) 次往返。串行翻页会导致数据量增长后首次加载线性变慢。
+// 兼容旧签名（直接传 Query）：退回串行翻页，仅保证正确性。
+async function getAll(makeQuery) {
+  if (typeof makeQuery !== 'function') {
+    const all = [];
+    let skip = 0;
+    while (true) {
+      const page = await makeQuery.skip(skip).limit(CLIENT_PAGE_SIZE).get();
+      all.push(...page.data);
+      if (page.data.length < CLIENT_PAGE_SIZE) break;
+      skip += page.data.length;
+    }
+    return { data: all };
   }
-  return { data: all };
+  const [cnt, first] = await Promise.all([
+    makeQuery().count(),
+    makeQuery().skip(0).limit(CLIENT_PAGE_SIZE).get()
+  ]);
+  const total = Number(cnt.total || 0);
+  const all = [...(first.data || [])];
+  if (total > CLIENT_PAGE_SIZE) {
+    const skips = [];
+    for (let s = CLIENT_PAGE_SIZE; s < total; s += CLIENT_PAGE_SIZE) skips.push(s);
+    for (let i = 0; i < skips.length; i += 5) {
+      const batch = skips.slice(i, i + 5);
+      const pages = await Promise.all(batch.map(skip => makeQuery().skip(skip).limit(CLIENT_PAGE_SIZE).get()));
+      pages.forEach(p => all.push(...(p.data || [])));
+    }
+  }
+  return { data: all, total };
+}
+
+// ===== Tab 数据内存缓存（进程级，重启即失效）=====
+// 目的：消除"每个 Tab 首次点击必卡"——app 启动时预取各 Tab 数据，组件激活时
+// 命中新鲜缓存直接渲染（0 网络），保存/强制刷新路径绕过缓存并回写。
+const _memCache = {};
+function setMemCache(key, data) {
+  _memCache[key] = { ts: Date.now(), data };
+}
+// maxAgeMs 内视为新鲜；过期返回 null（调用方走网络）
+function getMemCache(key, maxAgeMs = 60 * 1000) {
+  const c = _memCache[key];
+  return c && Date.now() - c.ts <= maxAgeMs ? c.data : null;
+}
+
+const _sleep = (ms) => new Promise(r => setTimeout(r, ms));
+function _currentMonth() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+// 启动预热：错峰预取"汇总报表"和"基础资料"两个 Tab 的数据写入内存缓存。
+// 首页（生产单）冷启动本来就会加载，由 index-page.load 自己回写缓存。
+async function prefetchTabData() {
+  // 预热 monthlySummary 云函数容器（冷启动通常 1-3s，预热后真实请求快很多）
+  wx.cloud.callFunction({ name: 'monthlySummary', data: { action: 'ping' } }).catch(() => {});
+  const db = getDb();
+  await _sleep(1200); // 错峰：先让首页首屏数据落地，避免抢带宽
+  try {
+    const month = _currentMonth();
+    const res = await wx.cloud.callFunction({ name: 'monthlySummary', data: { month } });
+    if (res && res.result) setMemCache(`tab_summary_${month}`, res.result);
+  } catch (e) { /* 预取失败静默，组件激活时会自行请求 */ }
+  await _sleep(400);
+  try {
+    const [companies, workers, templates] = await Promise.all([
+      getAll(() => db.collection('companies').orderBy('name', 'asc')),
+      getAll(() => db.collection('workers').orderBy('name', 'asc')),
+      getAll(() => db.collection('template_library').orderBy('templateName', 'asc'))
+    ]);
+    setMemCache('tab_master', {
+      companies: companies.data || [],
+      workers: workers.data || [],
+      templates: templates.data || []
+    });
+  } catch (e) { /* 静默 */ }
 }
 
 async function safeGet(getter) {
@@ -50,25 +123,47 @@ function isConflict(err) {
   return err && (err.code === 'CONFLICT' || String(err.message || '').includes('已被其他'));
 }
 
+function makeErr(code, message) {
+  const err = new Error(message);
+  err.code = code;
+  return err;
+}
+
 /**
  * 乐观锁更新：只写入传入字段，不把空值/未改字段整单覆盖。
  * 旧文档没有 _version 时按 0 处理。
+ *
+ * 优先走 dataService 云函数做原子条件更新（服务端支持 where({_id,_version}).update()，
+ * 版本比对在更新条件内，真正防并发覆盖）；云函数未部署或网络失败时回退客户端直写
+ * （旧三步逻辑，存在小概率并发覆盖窗口，部署 dataService 后即消除）。
  */
 async function updateWithVersion(collectionName, docId, expectedVersion, patch) {
+  try {
+    const resp = await wx.cloud.callFunction({
+      name: 'dataService',
+      data: { action: 'updateWithVersion', collection: collectionName, docId, expectedVersion, patch }
+    });
+    const r = resp && resp.result;
+    if (r && r.handled) {
+      if (!r.success) throw makeErr(r.code || 'ERROR', r.message || '更新失败');
+      return { result: { stats: { updated: r.updated != null ? r.updated : 1 } }, _version: r.version, data: r.data };
+    }
+    // 返回体无 handled 标志：云函数未部署，走客户端回退
+  } catch (e) {
+    if (e && e.code) throw e; // 云函数明确返回的业务错误（CONFLICT/NOT_FOUND 等）必须上抛
+    console.warn('[updateWithVersion] dataService 云函数不可用，回退客户端直写:', errorMessage(e));
+  }
+
   const db = getDb();
   const snap = await db.collection(collectionName).doc(docId).get();
   const current = snap.data;
   if (!current) {
-    const err = new Error('记录不存在');
-    err.code = 'NOT_FOUND';
-    throw err;
+    throw makeErr('NOT_FOUND', '记录不存在');
   }
   const currentVersion = Number(current._version || 0);
   const expected = Number(expectedVersion || 0);
   if (currentVersion !== expected) {
-    const err = new Error('数据已被其他用户修改，请刷新后重试');
-    err.code = 'CONFLICT';
-    throw err;
+    throw makeErr('CONFLICT', '数据已被其他用户修改，请刷新后重试');
   }
   const data = {
     ...sanitizePatch(patch),
@@ -95,30 +190,30 @@ async function addDocument(collectionName, data) {
 }
 
 async function deleteDocumentWithLock(collectionName, docId, expectedVersion) {
+  // 优先走 dataService 云函数原子条件删除，未部署时回退客户端逻辑
+  try {
+    const resp = await wx.cloud.callFunction({
+      name: 'dataService',
+      data: { action: 'deleteWithVersion', collection: collectionName, docId, expectedVersion }
+    });
+    const r = resp && resp.result;
+    if (r && r.handled) {
+      if (!r.success) throw makeErr(r.code || 'ERROR', r.message || '删除失败');
+      return { stats: { removed: r.removed != null ? r.removed : 1 } };
+    }
+  } catch (e) {
+    if (e && e.code) throw e;
+    console.warn('[deleteDocumentWithLock] dataService 云函数不可用，回退客户端直删:', errorMessage(e));
+  }
+
   const db = getDb();
   const snap = await db.collection(collectionName).doc(docId).get();
-  if (!snap.data) throw new Error('文档不存在');
+  if (!snap.data) throw makeErr('NOT_FOUND', '文档不存在');
   const currentVersion = Number(snap.data._version || 0);
   if (Number(expectedVersion || 0) !== currentVersion) {
-    const err = new Error('数据已被其他用户修改，请刷新后重试');
-    err.code = 'CONFLICT';
-    throw err;
+    throw makeErr('CONFLICT', '数据已被其他用户修改，请刷新后重试');
   }
   return db.collection(collectionName).doc(docId).remove();
-}
-
-function getCachedData(key, ttl = 5 * 60 * 1000) {
-  try {
-    const cachedData = wx.getStorageSync(`cached_${key}`);
-    if (cachedData && Date.now() - cachedData.timestamp < ttl) return cachedData.data;
-  } catch (err) {}
-  return null;
-}
-
-function setCachedData(key, data) {
-  try {
-    wx.setStorageSync(`cached_${key}`, { data, timestamp: Date.now() });
-  } catch (err) {}
 }
 
 function clearCache(key) {
@@ -127,85 +222,116 @@ function clearCache(key) {
   } catch (err) {}
 }
 
-async function updateDocumentWithLock(collectionName, docId, updateData) {
-  const expected = updateData && (updateData._version != null ? updateData._version - 1 : updateData.expectedVersion);
-  return updateWithVersion(collectionName, docId, expected, updateData);
-}
-
 /**
- * 当生产单的颜色尺码配置（sizeQty）发生变化时，按比例同步调整所有工人的 sizeDetails
+ * 当生产单的颜色尺码配置（sizeQty）发生变化时，按比例同步调整所有工人的 sizeDetails。
+ * 两阶段缩放：先按比例算出每个工人的精确值并取整，再把每尺码的余数按小数部分
+ * 大小补齐给相应工人——保证各工人新数量之和 == 订单新数量
+ * （逐条独立 Math.round 会产生系统性偏差，多工人缩放后合计对不上订单数）。
  * @param {string} orderId - 生产单ID
  * @param {string} color - 颜色
  * @param {Object} newOrderSizeConfig - 新的订单尺码配置 { 尺码: 数量 }
- * @param {Object} oldOrderSizeConfig - 旧的订单尺码配置 { 尺码: 数量 }
- * @returns {number} 成功更新的工人记录数
+ * @param {Object} oldOrderSizeConfig - 旧的订单尺码配置
+ * @returns {{updated: number, failed: number}} 成功/失败的工人记录数（失败数供调用方提示）
  */
 async function syncWorkerSizeDetailsByOrderConfig(orderId, color, newOrderSizeConfig, oldOrderSizeConfig) {
-  if (!orderId || !color) return 0;
+  if (!orderId || !color) return { updated: 0, failed: 0 };
   const db = getDb();
   const allRecords = await getAll(
-    db.collection('work_details').where({
+    () => db.collection('work_details').where({
       orderId,
       color: color.trim(),
       isRevoked: false
     })
   );
-  if (!allRecords.data || allRecords.data.length === 0) return 0;
+  if (!allRecords.data || allRecords.data.length === 0) return { updated: 0, failed: 0 };
 
-  // 遍历每条工人记录，构建 update 操作列表
-  const updateTasks = allRecords.data.map(async r => {
+  // 阶段一：统一计算每个工人在每个尺码的配额（floor + 小数部分）
+  const plans = allRecords.data.map(r => ({ r, sizes: {} }));
+  Object.keys(newOrderSizeConfig).forEach(size => {
+    const orderNewQty = Math.max(0, Number(newOrderSizeConfig[size]) || 0);
+    const orderOldQty = Number(oldOrderSizeConfig?.[size] || 0);
+    plans.forEach(p => {
+      if (orderNewQty === 0 || orderOldQty <= 0) {
+        // 尺码被删除（归零）或新加尺码（工人初始 0）
+        p.sizes[size] = { floor: 0, frac: 0 };
+        return;
+      }
+      const workerOldQty = Number(((p.r.sizeDetails && typeof p.r.sizeDetails === 'object') ? p.r.sizeDetails : {})[size] || 0);
+      const exact = workerOldQty / orderOldQty * orderNewQty;
+      p.sizes[size] = { floor: Math.floor(exact), frac: exact - Math.floor(exact) };
+    });
+    // 阶段二：余数分配给小数部分最大的工人（仅正向补齐；
+    // 工人旧量之和超出订单旧量的超报场景不向下扣减，保持原有行为）
+    let remain = orderNewQty - plans.reduce((s, p) => s + p.sizes[size].floor, 0);
+    if (remain > 0) {
+      const byFrac = [...plans].sort((a, b) => b.sizes[size].frac - a.sizes[size].frac);
+      let i = 0;
+      while (remain > 0) {
+        byFrac[i % byFrac.length].sizes[size].floor += 1;
+        remain--;
+        i++;
+      }
+    }
+  });
+
+  const updateTasks = plans.map(async p => {
     try {
-      const oldSizeDetails = (r.sizeDetails && typeof r.sizeDetails === 'object') ? r.sizeDetails : {};
       const newSizeDetails = {};
-
-      // 遍历新订单配置的每一个尺码（被删除的尺码自然不会出现在 newSizeDetails 中）
-      Object.keys(newOrderSizeConfig).forEach(size => {
-        const orderNewQty = Math.max(0, Number(newOrderSizeConfig[size]) || 0);
-        const workerOldQty = Number(oldSizeDetails[size] || 0);
-        const orderOldQty = Number(oldOrderSizeConfig?.[size] || 0);
-
-        let newQty;
-        if (orderNewQty === 0) {
-          // 被删除的尺码，工人也变 0
-          newQty = 0;
-        } else if (orderOldQty > 0) {
-          // 按比例缩放
-          newQty = Math.round((workerOldQty / orderOldQty) * orderNewQty);
-        } else {
-          // 新加的尺码（orderOldQty === 0），工人初始分 0
-          newQty = 0;
-        }
-        newSizeDetails[size] = newQty;
-      });
+      Object.keys(newOrderSizeConfig).forEach(size => { newSizeDetails[size] = p.sizes[size].floor; });
 
       // 对比新旧 sizeDetails，有变化才更新（兼容 key 顺序不同和类型差异）
+      const oldSizeDetails = (p.r.sizeDetails && typeof p.r.sizeDetails === 'object') ? p.r.sizeDetails : {};
       const allKeys = new Set([...Object.keys(oldSizeDetails), ...Object.keys(newSizeDetails)]);
       const isSame = [...allKeys].every(k => Number(oldSizeDetails[k] || 0) === Number(newSizeDetails[k] || 0));
       if (isSame) { return null; }
 
       // 重新计算完成件数和小计金额
       const newCompletedQuantity = Object.values(newSizeDetails).reduce((s, v) => s + (Number(v) || 0), 0);
-      const unitPrice = Number(r.unitPrice) || 0;
+      const unitPrice = Number(p.r.unitPrice) || 0;
       const newSubtotal = Math.round(newCompletedQuantity * unitPrice * 100) / 100;
 
-      await db.collection('work_details').doc(r._id).update({
+      await db.collection('work_details').doc(p.r._id).update({
         data: {
           sizeDetails: newSizeDetails,
           completedQuantity: newCompletedQuantity,
           subtotal: newSubtotal
         }
       });
-      return r._id;
+      return p.r._id;
     } catch (err) {
-      console.warn(`[syncWorkerSizeDetails] 工人记录 ${r._id} 更新失败:`, err);
+      console.warn(`[syncWorkerSizeDetails] 工人记录 ${p.r._id} 更新失败:`, err);
       return null;
     }
   });
 
   // 使用 allSettled 确保单条失败不阻断整体
   const results = await Promise.allSettled(updateTasks);
-  const successCount = results.filter(res => res.status === 'fulfilled' && res.value !== null).length;
-  return successCount;
+  const updated = results.filter(res => res.status === 'fulfilled' && res.value !== null).length;
+  const failed = results.filter(res => res.status !== 'fulfilled').length;
+  return { updated, failed };
+}
+
+// 获取基础资料（公司/工人/模板）：60s 内存缓存复用，避免每次进入编辑页/详情页都全量重拉。
+// 缓存键 tab_master 与 master-data-page 及启动预热共享，保存后 loadAll(true) 自动回写。
+// 调用方如需强制回源，传 force=true。
+async function getMasterData(force = false) {
+  if (!force) {
+    const cached = getMemCache('tab_master');
+    if (cached) return cached;
+  }
+  const db = getDb();
+  const [companies, workers, templates] = await Promise.all([
+    getAll(() => db.collection('companies').orderBy('name', 'asc')),
+    getAll(() => db.collection('workers').orderBy('name', 'asc')),
+    getAll(() => db.collection('template_library').orderBy('templateName', 'asc'))
+  ]);
+  const result = {
+    companies: companies.data || [],
+    workers: workers.data || [],
+    templates: templates.data || []
+  };
+  setMemCache('tab_master', result);
+  return result;
 }
 
 module.exports = {
@@ -217,11 +343,12 @@ module.exports = {
   safeGet,
   isConflict,
   updateWithVersion,
-  updateDocumentWithLock,
   addDocument,
   deleteDocumentWithLock,
-  getCachedData,
-  setCachedData,
   clearCache,
+  setMemCache,
+  getMemCache,
+  prefetchTabData,
+  getMasterData,
   syncWorkerSizeDetailsByOrderConfig
 };

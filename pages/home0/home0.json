@@ -1,6 +1,7 @@
 {
   "navigationBarTitleText": "生产管理",
   "disableScroll": true,
+  "initialRenderingCache": "static",
   "usingComponents": {
     "index-page": "/components/index-page/index-page",
     "reports-page": "/components/reports-page/reports-page",

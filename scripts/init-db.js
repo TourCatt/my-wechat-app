@@ -3,7 +3,7 @@
 const cloud = require('wx-server-sdk');
 cloud.init({ env: process.env.CLOUD_ENV_ID || cloud.DYNAMIC_CURRENT_ENV });
 const db = cloud.database();
-const collections = ['companies', 'workers', 'template_library', 'production_orders', 'work_details', 'revoke_logs'];
+const collections = ['companies', 'workers', 'template_library', 'production_orders', 'work_details', 'revoke_logs', 'misc_fees', 'monthly_notes'];
 
 async function main() {
   for (const name of collections) {

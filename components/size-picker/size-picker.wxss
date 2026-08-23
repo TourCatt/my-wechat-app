@@ -10,14 +10,14 @@
 }
 
 .picker-label {
-  font-size: 26rpx;
+  font-size: 30rpx;
   color: #666;
   font-weight: 600;
 }
 
 .picker-current {
-  font-size: 24rpx;
-  color: #E8833A;
+  font-size: 28rpx;
+  color: #B85C19;
   font-weight: 600;
 }
 
@@ -36,12 +36,12 @@
   align-items: center;
   justify-content: center;
   font-size: 36rpx;
-  color: #999;
+  color: #666;
   flex-shrink: 0;
 }
 
 .nav-btn:active {
-  color: #E8833A;
+  color: #B85C19;
 }
 
 .size-scroll {
@@ -65,13 +65,13 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 80rpx;
-  height: 56rpx;
-  padding: 0 16rpx;
+  min-width: 88rpx;
+  height: 64rpx;
+  padding: 0 18rpx;
   margin: 0 6rpx;
-  border-radius: 28rpx;
+  border-radius: 32rpx;
   background: #fff;
-  font-size: 24rpx;
+  font-size: 28rpx;
   color: #666;
   border: 2rpx solid #e0e0e0;
   transition: transform 0.2s ease, background-color 0.2s ease;
@@ -86,8 +86,8 @@
 }
 
 .size-item.selected {
-  border-color: #E8833A;
-  color: #E8833A;
+  border-color: #B85C19;
+  color: #B85C19;
 }
 
 .size-item.selected.active {
@@ -98,10 +98,10 @@
 .add-current-btn {
   margin: 16rpx auto 0;
   text-align: center;
-  font-size: 26rpx;
-  color: #E8833A;
+  font-size: 30rpx;
+  color: #B85C19;
   padding: 12rpx 0;
-  border: 2rpx dashed #E8833A;
+  border: 2rpx dashed #B85C19;
   border-radius: 8rpx;
   background: #fff8f0;
 }
@@ -117,8 +117,8 @@
 }
 
 .selected-label {
-  font-size: 24rpx;
-  color: #999;
+  font-size: 28rpx;
+  color: #666;
   display: block;
   margin-bottom: 10rpx;
 }
@@ -133,11 +133,11 @@
   display: inline-flex;
   align-items: center;
   background: #fff3e6;
-  border: 2rpx solid #E8833A;
+  border: 2rpx solid #B85C19;
   border-radius: 8rpx;
   padding: 6rpx 8rpx 6rpx 16rpx;
-  font-size: 24rpx;
-  color: #E8833A;
+  font-size: 28rpx;
+  color: #B85C19;
   font-weight: 500;
 }
 
@@ -158,7 +158,7 @@
 .empty-tip {
   margin-top: 16rpx;
   text-align: center;
-  font-size: 24rpx;
-  color: #bbb;
+  font-size: 28rpx;
+  color: #666;
   padding: 12rpx 0;
 }

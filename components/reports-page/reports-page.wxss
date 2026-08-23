@@ -165,13 +165,6 @@
   align-items: center;
   flex-shrink: 0;
 }
-.eyebrow {
-  font-size: 20rpx;
-  color: #E8833A;
-  letter-spacing: 3rpx;
-  font-weight: 700;
-  text-transform: uppercase;
-}
 .title {
   font-size: 36rpx; /* 18px 页面标题规范 */
   font-weight: 600;
@@ -181,10 +174,10 @@
 }
 .month-picker {
   background: #ffffff;
-  color: #E8833A;
+  color: #B85C19;
   padding: 12rpx 24rpx;
   border-radius: 36rpx;
-  font-size: 26rpx;
+  font-size: 30rpx;
   font-weight: 600;
   box-shadow: 0 4rpx 16rpx rgba(232, 131, 58, 0.1);
   border: 1.5rpx solid #F3D7C1;
@@ -197,11 +190,10 @@
   background: #FDF3EB;
 }
 .picker-icon {
-  font-size: 26rpx;
+  font-size: 30rpx;
 }
 .picker-arrow {
-  font-size: 24rpx;
-  opacity: 0.8;
+  font-size: 26rpx;
 }
 
 /* ================= 切换 Tabs ================= */
@@ -233,7 +225,7 @@
 .tab {
   flex: 1;
   text-align: center;
-  color: #999;
+  color: #666;
   padding: 16rpx 0;
   border-radius: 16rpx;
   position: relative;
@@ -242,18 +234,17 @@
 }
 .tab-title {
   display: block;
-  font-size: 28rpx;
+  font-size: 30rpx;
   font-weight: 600;
 }
 .tab-desc {
   display: block;
-  font-size: 20rpx;
+  font-size: 26rpx;
   margin-top: 4rpx;
-  opacity: 0.85;
 }
 .tab.active {
   background: #FDF3EB;
-  color: #E8833A;
+  color: #B85C19;
 }
 .tab.active .tab-title { font-weight: 600; }
 
@@ -283,8 +274,7 @@
   pointer-events: none;
 }
 .banner-label {
-  font-size: 24rpx;
-  opacity: 0.92;
+  font-size: 28rpx;
   display: block;
   margin-bottom: 8rpx;
 }
@@ -305,8 +295,8 @@
 }
 .banner-right {
   text-align: right;
-  background: rgba(255, 255, 255, 0.2);
-  backdrop-filter: blur(10px);
+  /* 半透明纯色近似原毛玻璃观感：backdrop-filter 在低端机滚动时明显掉帧 */
+  background: rgba(255, 255, 255, 0.32);
   padding: 12rpx 22rpx;
   border-radius: 20rpx;
   border: 1rpx solid rgba(255, 255, 255, 0.3);
@@ -319,8 +309,7 @@
 }
 .banner-unit {
   display: block;
-  font-size: 20rpx;
-  opacity: 0.95;
+  font-size: 26rpx;
   margin-top: 4rpx;
 }
 
@@ -336,10 +325,10 @@
   flex-shrink: 0;
   box-sizing: border-box;
   background: #ffffff;
-  color: #E8833A;
+  color: #B85C19;
   border: 1.5rpx solid #F3D7C1;
   border-radius: 20rpx;
-  font-size: 26rpx; /* 13px 并排按钮文字微调 */
+  font-size: 30rpx;
   font-weight: 600;
   padding: 16rpx 12rpx;
   line-height: 1.3;
@@ -350,7 +339,6 @@
   justify-content: center;
   gap: 8rpx;
   transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease;
-  will-change: transform;
 }
 .export-btn:active {
   background: #FDF3EB;
@@ -360,7 +348,7 @@
   opacity: 0.7;
 }
 .btn-icon {
-  font-size: 26rpx;
+  font-size: 30rpx;
 }
 
 /* ================= 工人工资卡片与公司卡片 ================= */
@@ -372,7 +360,6 @@
   box-shadow: 0 4rpx 16rpx rgba(0, 0, 0, 0.06);
   border: none;
   transition: transform 0.22s ease, opacity 0.22s ease;
-  will-change: transform;
 }
 .worker-card.card-open, .company-card.card-open {
   border-color: #F3D7C1;
@@ -389,7 +376,7 @@
   height: 82rpx;
   border-radius: 22rpx;
   background: #FDF3EB;
-  color: #E8833A;
+  color: #B85C19;
   font-weight: 700;
   font-size: 28rpx;
   display: flex;
@@ -401,7 +388,7 @@
 }
 .comp-avatar {
   background: #FDF3EB;
-  color: #E8833A;
+  color: #B85C19;
   border-color: #F3D7C1;
 }
 .avatar-text {
@@ -425,20 +412,20 @@
   color: #5D4037; /* 深棕 */
 }
 .ticket-tag {
-  font-size: 20rpx;
-  color: #8BA776;
+  font-size: 26rpx;
+  color: #4F7A38;
   background: #F2F7EF;
   padding: 4rpx 14rpx;
   border-radius: 10rpx;
   font-weight: 600;
 }
 .orange-tag {
-  color: #E8833A;
+  color: #B85C19;
   background: #FDF3EB;
 }
 .worker-sub, .comp-sub {
-  font-size: 24rpx; /* 12-13px 辅助提示规范 */
-  color: #8D7B75;
+  font-size: 26rpx; /* 辅助提示规范 */
+  color: #666666;
   margin-top: 6rpx;
 }
 .money-col {
@@ -449,14 +436,14 @@
 .money-text {
   font-size: 38rpx; /* 19-20px 金额规范 */
   font-weight: 700;
-  color: #E8833A; /* 暖橙金额高亮 */
+  color: #B85C19; /* 深橙金额高亮 */
   font-family: -apple-system, BlinkMacSystemFont, "DIN Alternate", "Helvetica Neue", sans-serif;
 }
 .comp-money-text {
-  color: #8BA776; /* 苔绿应收金额 */
+  color: #4F7A38; /* 深绿应收金额 */
 }
 .money-sym {
-  font-size: 24rpx;
+  font-size: 28rpx;
   margin-right: 2rpx;
 }
 .chevron-wrap {
@@ -469,13 +456,13 @@
   border-radius: 50%;
 }
 .chevron {
-  font-size: 18rpx;
-  color: #8D7B75;
+  font-size: 26rpx;
+  color: #666666;
   transition: transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 .chevron.rotate {
   transform: rotate(180deg);
-  color: #E8833A;
+  color: #B85C19;
 }
 
 /* ================= 备注便签条样式 ================= */
@@ -489,12 +476,12 @@
   padding: 12rpx 18rpx;
   margin-top: 18rpx;
   color: #946200;
-  font-size: 24rpx;
+  font-size: 28rpx;
   cursor: pointer;
   box-shadow: 0 2rpx 8rpx rgba(148, 98, 0, 0.05);
 }
 .note-ribbon-icon {
-  font-size: 24rpx;
+  font-size: 28rpx;
 }
 .note-ribbon-text {
   flex: 1;
@@ -504,8 +491,8 @@
   font-weight: 500;
 }
 .note-ribbon-edit {
-  font-size: 22rpx;
-  color: #C08000;
+  font-size: 26rpx;
+  color: #8C5E00;
   font-weight: 600;
   flex-shrink: 0;
 }
@@ -515,7 +502,7 @@
   color: #4D6B38;
 }
 .company-note-ribbon .note-ribbon-edit {
-  color: #8BA776;
+  color: #4F7A38;
 }
 
 /* ================= 工票明细折叠区 ================= */
@@ -547,13 +534,13 @@
   padding: 10rpx 0 4rpx;
 }
 .style-group-label {
-  font-size: 22rpx;
+  font-size: 28rpx;
   font-weight: 600;
   color: #5D4037;
 }
 .style-group-count {
-  font-size: 20rpx;
-  color: #E8833A;
+  font-size: 26rpx;
+  color: #B85C19;
   background: #FDF3EB;
   padding: 2rpx 12rpx;
   border-radius: 8rpx;
@@ -567,18 +554,18 @@
   border: 1rpx solid #F3D7C1;
 }
 .group-toggle-text {
-  font-size: 24rpx;
+  font-size: 28rpx;
   font-weight: 600;
-  color: #E8833A;
+  color: #B85C19;
 }
 .dh-title {
-  font-size: 24rpx;
+  font-size: 28rpx;
   font-weight: 600;
   color: #5D4037;
 }
 .dh-sub {
-  font-size: 22rpx;
-  color: #8D7B75;
+  font-size: 26rpx;
+  color: #666666;
 }
 .detail-line {
   display: flex;
@@ -606,16 +593,16 @@
   color: #333333;
 }
 .line-process {
-  font-size: 22rpx;
-  color: #E8833A;
+  font-size: 26rpx;
+  color: #B85C19;
   background: #FDF3EB;
   padding: 2rpx 12rpx;
   border-radius: 8rpx;
   font-weight: 600;
 }
 .line-sub {
-  font-size: 24rpx;
-  color: #8D7B75;
+  font-size: 26rpx;
+  color: #666666;
   margin-top: 6rpx;
 }
 .line-right {
@@ -629,7 +616,7 @@
 .line-money {
   font-size: 30rpx;
   font-weight: 700;
-  color: #E8833A;
+  color: #B85C19;
   font-family: -apple-system, BlinkMacSystemFont, "DIN Alternate", "Helvetica Neue", sans-serif;
 }
 .line-actions {
@@ -637,18 +624,18 @@
   gap: 10rpx;
 }
 .act-btn {
-  font-size: 22rpx;
+  font-size: 28rpx;
   padding: 10rpx 18rpx;
   border-radius: 8rpx;
   font-weight: 600;
 }
 .edit-act {
-  color: #E8833A;
+  color: #B85C19;
   background: #FDF3EB;
   border: 1rpx solid #F3D7C1;
 }
 .del-act {
-  color: #E05252;
+  color: #D9363E;
   background: #FFF1F1;
   border: 1rpx solid #FFD6D6;
 }
@@ -658,7 +645,7 @@
   border: 1rpx solid #EFE5DB;
 }
 .img-act {
-  color: #6B8FC7;
+  color: #2E6BB0;
   background: #F0F5FC;
   border: 1rpx solid #D4E2F5;
 }
@@ -667,14 +654,14 @@
   padding: 6rpx 12rpx;
   background: #FFF9E8;
   border-radius: 8rpx;
-  font-size: 22rpx;
+  font-size: 26rpx;
   color: #8B6914;
   display: flex;
   align-items: center;
   gap: 6rpx;
 }
 .remark-icon {
-  font-size: 20rpx;
+  font-size: 26rpx;
 }
 .remark-text {
   flex: 1;
@@ -711,10 +698,10 @@
   gap: 10rpx;
 }
 .style-code-badge {
-  font-size: 20rpx;
+  font-size: 26rpx;
   font-weight: 600;
   background: #FDF3EB;
-  color: #E8833A;
+  color: #B85C19;
   padding: 2rpx 10rpx;
   border-radius: 6rpx;
 }
@@ -728,13 +715,13 @@
 }
 .style-money-label {
   display: block;
-  font-size: 20rpx;
-  color: #8D7B75;
+  font-size: 26rpx;
+  color: #666666;
 }
 .style-money-val {
   font-size: 32rpx;
   font-weight: 700;
-  color: #8BA776; /* 苔绿 */
+  color: #4F7A38; /* 深绿 */
   font-family: -apple-system, BlinkMacSystemFont, "DIN Alternate", "Helvetica Neue", sans-serif;
 }
 .style-mini-note {
@@ -742,7 +729,7 @@
   border: 1rpx solid #FFE499;
   border-radius: 8rpx;
   padding: 8rpx 12rpx;
-  font-size: 22rpx;
+  font-size: 26rpx;
   color: #946200;
   margin-bottom: 12rpx;
 }
@@ -758,7 +745,7 @@
   justify-content: space-between;
   align-items: center;
   padding: 8rpx 0;
-  font-size: 24rpx;
+  font-size: 28rpx;
   border-bottom: 1rpx dashed #EFE5DB;
 }
 .spec-row:last-child {
@@ -774,18 +761,18 @@
   font-weight: 600;
 }
 .spec-color {
-  color: #8D7B75;
+  color: #666666;
 }
 .spec-mid {
-  font-size: 22rpx;
-  color: #8D7B75;
+  font-size: 26rpx;
+  color: #666666;
 }
 .spec-order-qty {
-  color: #B0A29C;
+  color: #666666;
 }
 .spec-amount {
   font-weight: 700;
-  color: #8BA776;
+  color: #4F7A38;
 }
 .style-actions-bar {
   display: flex;
@@ -802,9 +789,9 @@
   align-items: center;
   justify-content: center;
   gap: 2rpx;
-  font-size: 20rpx;
+  font-size: 26rpx;
   font-weight: 500;
-  color: #E8833A;
+  color: #B85C19;
   background: #FDF3EB;
   border: none;
   padding: 8rpx 10rpx;
@@ -814,11 +801,11 @@
   flex: 1;
 }
 .mini-act-btn.danger-btn {
-  color: #FF4D4F;
+  color: #D9363E;
   background: #FFF1F0;
 }
 .act-icon {
-  font-size: 24rpx;
+  font-size: 28rpx;
   line-height: 1;
 }
 
@@ -837,24 +824,24 @@
   display: flex;
   align-items: center;
   gap: 6rpx;
-  font-size: 22rpx;
+  font-size: 28rpx;
   font-weight: 500;
-  color: #E8833A;
+  color: #B85C19;
   background: #FDF3EB;
-  padding: 0 18rpx;
-  height: 56rpx;
-  line-height: 56rpx;
+  padding: 0 20rpx;
+  height: 64rpx;
+  line-height: 64rpx;
   border-radius: 12rpx;
   border: none;
   margin-left: 16rpx;
 }
 .action-link-btn.primary-link {
-  color: #E8833A;
+  color: #B85C19;
   background: #FDF3EB;
   border-color: #F3D7C1;
 }
 .link-icon {
-  font-size: 22rpx;
+  font-size: 26rpx;
 }
 
 /* 搜索范围切换按钮（"当月"→"全局"） */
@@ -880,12 +867,12 @@
   border-bottom: 0;
 }
 .gm-month {
-  font-size: 24rpx;
-  color: #8D7B75;
+  font-size: 26rpx;
+  color: #666666;
 }
 .gm-amount {
-  font-size: 26rpx;
-  color: #E8833A;
+  font-size: 28rpx;
+  color: #B85C19;
   font-weight: 600;
 }
 
@@ -931,13 +918,13 @@
 }
 .modal-close {
   font-size: 32rpx;
-  color: #8D7B75;
+  color: #666666;
   padding: 8rpx;
   line-height: 1;
 }
 .modal-sub {
-  font-size: 24rpx;
-  color: #8D7B75;
+  font-size: 26rpx;
+  color: #666666;
   margin-bottom: 24rpx;
   padding-bottom: 16rpx;
   border-bottom: 1rpx solid #F3EBE3;
@@ -955,8 +942,8 @@
   line-height: 1.6;
 }
 .modal-tip {
-  font-size: 22rpx;
-  color: #8D7B75;
+  font-size: 26rpx;
+  color: #666666;
   margin-top: 12rpx;
 }
 .modal-field {
@@ -991,8 +978,8 @@
   background: #FDF3EB;
   border-radius: 14rpx;
   padding: 16rpx 20rpx;
-  font-size: 26rpx;
-  color: #E8833A;
+  font-size: 30rpx;
+  color: #B85C19;
   margin-top: 16rpx;
   border: 1rpx solid #F3D7C1;
 }
@@ -1048,26 +1035,26 @@
   gap: 0;
 }
 .size-prefix {
-  font-size: 20rpx;
-  color: #999;
+  font-size: 26rpx;
+  color: #666666;
   margin-right: 6rpx;
 }
 .size-detail-row .size-tag {
-  font-size: 20rpx;
-  color: #8D7B75;
+  font-size: 26rpx;
+  color: #666666;
   padding: 0;
   line-height: 1.4;
 }
 .size-detail-row .size-tag:not(:last-child)::after {
   content: " |";
-  color: #ccc;
+  color: #999999;
   margin: 0 4rpx;
 }
 
 /* ================= 自定义时间导出弹窗样式 ================= */
 .range-export-btn {
   background: #FDF8F3;
-  color: #8D7B75;
+  color: #B85C19;
   border: 1.5rpx solid #EFE5DB;
   box-shadow: none;
 }
@@ -1080,18 +1067,13 @@
   color: #5D4037;
 }
 .range-hint {
-  font-size: 22rpx;
-  color: #B0A29C;
+  font-size: 26rpx;
+  color: #666666;
   margin-top: 4rpx;
   line-height: 1.5;
   padding: 0 4rpx;
 }
 
-/* Tab 内容区域左右滑动淡入 */
-@keyframes slideInRight {
-  from { opacity: 0; transform: translateX(28rpx); }
-  to { opacity: 1; transform: translateX(0); }
-}
 .num-bounce { animation: bounceIn 0.45s ease-out; }
 @keyframes bounceIn {
   0% { opacity: 0; transform: translateY(10rpx) scale(0.9); }
@@ -1111,12 +1093,12 @@
   padding: 12rpx 0;
 }
 .summary-label {
-  font-size: 26rpx;
+  font-size: 28rpx;
   color: #666;
   font-weight: 500;
 }
 .summary-value {
-  font-size: 28rpx;
+  font-size: 30rpx;
   color: #333;
   font-weight: 600;
 }
@@ -1138,7 +1120,7 @@
 }
 .grand-total-value {
   font-size: 34rpx;
-  color: #E8833A;
+  color: #B85C19;
   font-weight: 700;
 }
 
@@ -1153,13 +1135,13 @@
   padding: 12rpx 0;
 }
 .misc-fees-title {
-  font-size: 26rpx;
-  color: #E8833A;
+  font-size: 28rpx;
+  color: #B85C19;
   font-weight: 600;
 }
 .add-misc-btn {
-  font-size: 22rpx;
-  color: #E8833A;
+  font-size: 28rpx;
+  color: #B85C19;
   background: #FDF3EB;
   padding: 6rpx 16rpx;
   border-radius: 20rpx;
@@ -1188,13 +1170,13 @@
   gap: 4rpx;
 }
 .misc-fee-name {
-  font-size: 26rpx;
+  font-size: 28rpx;
   color: #333;
   font-weight: 500;
 }
 .misc-fee-detail, .misc-fee-remark {
-  font-size: 22rpx;
-  color: #999;
+  font-size: 26rpx;
+  color: #666666;
 }
 .misc-fee-amount {
   display: flex;
@@ -1203,14 +1185,13 @@
   flex-shrink: 0;
 }
 .misc-fee-total {
-  font-size: 28rpx;
-  color: #E8833A;
+  font-size: 30rpx;
+  color: #B85C19;
   font-weight: 600;
 }
 .misc-fee-del {
-  font-size: 24rpx;
+  font-size: 28rpx;
   padding: 6rpx;
-  opacity: 0.6;
 }
 .misc-fees-empty {
   display: flex;
@@ -1231,6 +1212,6 @@
   overflow-y: auto;
 }
 .required {
-  color: #FF4D4F;
+  color: #D9363E;
   margin-left: 4rpx;
 }

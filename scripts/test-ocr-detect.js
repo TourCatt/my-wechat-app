@@ -1,0 +1,392 @@
+// OCR 尺码配对单测：node vm 装载 pages/ocr-extract/ocr-extract.js（stub Page/wx），
+// 直接驱动 detectSizes / dedupSplitNumberBlocks / 颜色识别等内部函数。
+// 运行：node scripts/test-ocr-detect.js
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const src = fs.readFileSync(path.join(__dirname, '..', 'pages', 'ocr-extract', 'ocr-extract.js'), 'utf8');
+// 页面顶部 require 校验模块：vm 沙箱需要提供 require（仅放行 utils/validate.js）
+const validateModule = require('../utils/validate.js');
+const sandbox = {
+  Page: obj => { sandbox.__page = obj; },
+  wx: {},
+  require: m => {
+    if (m.indexOf('validate') >= 0) return validateModule;
+    throw new Error('test sandbox: 未预期的 require ' + m);
+  },
+  console: { log: () => {}, warn: (...a) => console.warn(...a), error: (...a) => console.error(...a) }
+};
+vm.createContext(sandbox);
+vm.runInContext(src + '\n;__exports = { detectSizes, dedupSplitNumberBlocks, parseLineSizes, sizeTokenName, manualSizeTokenName, detectColorToken, assignLineColors, buildLines };', sandbox);
+const api = sandbox.__exports;
+
+// 构造归一化 OCR 块（坐标为 0-100 百分比，与 normalizeBlocks 输出一致）
+let seq = 0;
+function blk(text, left, top, width, height) {
+  return { id: 'block-' + (seq++), text, rawW: width, rawH: height, left, top, width, height, tag: 'ignore', tagLabel: '' };
+}
+
+let passed = 0, failed = 0;
+function check(name, cond, extra) {
+  if (cond) { passed++; console.log('  ok ' + name); }
+  else { failed++; console.log('  FAIL ' + name + (extra !== undefined ? ' — ' + extra : '')); }
+}
+function groupOf(detected, name) {
+  return (detected.groups || []).find(g => (g.name || '') === (name || ''));
+}
+function names(arr) { return (arr || []).map(e => e.name + '=' + e.qty); }
+
+// ============ T1 表头列配对（基本回归） ============
+console.log('T1 表头列配对');
+{
+  const blocks = [
+    blk('尺码', 5, 10, 4, 2), blk('S', 20, 10, 4, 2), blk('M', 30, 10, 4, 2), blk('L', 40, 10, 4, 2), blk('XL', 50, 10, 4, 2),
+    blk('订单', 5, 14, 4, 2), blk('50', 20, 14, 4, 2), blk('30', 30, 14, 4, 2), blk('20', 40, 14, 4, 2), blk('10', 50, 14, 4, 2)
+  ];
+  const d = api.detectSizes(blocks);
+  const g = groupOf(d, '') || { entries: [] };
+  check('S=50 M=30 L=20 XL=10', names(g.entries).join(',') === 'S=50,M=30,L=20,XL=10', names(g.entries).join(','));
+  check('单色订单只有未分色组', (d.groups || []).length === 1 && !d.groups[0].name, JSON.stringify((d.groups || []).map(x => x.name)));
+}
+
+// ============ T2 纵排交替（回归） ============
+console.log('T2 纵排交替对');
+{
+  const blocks = [blk('S', 10, 20, 4, 2), blk('50', 16, 20, 4, 2), blk('M', 24, 20, 4, 2), blk('76', 30, 20, 4, 2)];
+  const d = api.detectSizes(blocks);
+  const g = groupOf(d, '') || { entries: [] };
+  check('S=50 M=76', names(g.entries).join(',') === 'S=50,M=76', names(g.entries).join(','));
+  check('配对日志标注纵排通道', (d.debug || []).some(s => s.includes('纵排交替→S=50 M=76')), JSON.stringify(d.debug));
+}
+
+// ============ T3 行内混排多行竞争（订单关键词优先） ============
+console.log('T3 混排竞争');
+{
+  const blocks = [
+    blk('订单', 4, 20, 4, 2), blk('S', 14, 20, 4, 2), blk('50', 20, 20, 4, 2), blk('M', 28, 20, 4, 2), blk('60', 34, 20, 4, 2), blk('L', 42, 20, 4, 2),
+    blk('S', 14, 30, 4, 2), blk('70', 20, 30, 4, 2), blk('M', 28, 30, 4, 2), blk('80', 34, 30, 4, 2), blk('L', 42, 30, 4, 2)
+  ];
+  const d = api.detectSizes(blocks);
+  const g = groupOf(d, '') || { entries: [], pendingSizes: [], looseNumbers: [] };
+  check('关键词行胜出 S=50 M=60', names(g.entries).join(',') === 'S=50,M=60', names(g.entries).join(','));
+  check('败者行数字 70/80 进数字池', g.looseNumbers.includes(70) && g.looseNumbers.includes(80), JSON.stringify(g.looseNumbers));
+  check('未配数量 L 进待配对', g.pendingSizes.includes('L'), JSON.stringify(g.pendingSizes));
+}
+
+// ============ T4 均码表头（回归） ============
+console.log('T4 均码');
+{
+  const blocks = [
+    blk('均码', 10, 10, 5, 2), blk('S', 20, 10, 4, 2), blk('M', 30, 10, 4, 2),
+    blk('50', 10, 14, 4, 2), blk('30', 20, 14, 4, 2)
+  ];
+  const d = api.detectSizes(blocks);
+  const g = groupOf(d, '') || { entries: [] };
+  check('均码=50 S=30', names(g.entries).sort().join(',') === 'S=30,均码=50'.split(',').sort().join(','), names(g.entries).join(','));
+}
+
+// ============ T5 纯数字栅格表头（回归） ============
+console.log('T5 数字尺码栅格表头');
+{
+  const blocks = [
+    blk('110', 10, 10, 4, 2), blk('115', 16, 10, 4, 2), blk('120', 22, 10, 4, 2), blk('125', 28, 10, 4, 2),
+    blk('20', 10, 14, 4, 2), blk('25', 16, 14, 4, 2), blk('30', 22, 14, 4, 2), blk('35', 28, 14, 4, 2)
+  ];
+  const d = api.detectSizes(blocks);
+  const g = groupOf(d, '') || { entries: [] };
+  check('110=20 115=25 120=30 125=35', names(g.entries).join(',') === '110=20,115=25,120=30,125=35', names(g.entries).join(','));
+}
+
+// ============ T6 规格表行跳过（回归） ============
+console.log('T6 规格行跳过');
+{
+  const blocks = [
+    blk('胸围', 4, 30, 4, 2), blk('S', 20, 30, 4, 2), blk('48', 26, 30, 4, 2), blk('M', 34, 30, 4, 2), blk('50', 40, 30, 4, 2)
+  ];
+  const d = api.detectSizes(blocks);
+  const all = (d.groups || []).reduce((s, g) => s.concat(g.entries.map(e => e.name + '=' + e.qty)), []);
+  check('胸围行不产出 S=48/M=50', !all.includes('S=48') && !all.includes('M=50'), all.join(','));
+}
+
+// ============ T7 Bug1 重影去重：5 并入 50 ============
+console.log('T7 Bug1 同位重影 5/50');
+{
+  const blocks = [
+    blk('S', 20, 10, 4, 2), blk('M', 30, 10, 4, 2), blk('L', 40, 10, 4, 2), blk('XL', 50, 10, 4, 2),
+    blk('50', 20, 14, 4, 2), blk('5', 20.4, 13.8, 2, 1), blk('30', 30, 14, 4, 2), blk('20', 40, 14, 4, 2), blk('10', 50, 14, 4, 2)
+  ];
+  const dd = api.dedupSplitNumberBlocks(blocks);
+  check('重影块 5 被删除', !dd.blocks.some(b => b.text === '5') && dd.blocks.some(b => b.text === '50'), dd.blocks.map(b => b.text).join(','));
+  check('删除原因记录', dd.notes.length === 1, JSON.stringify(dd.notes));
+  const d = api.detectSizes(dd.blocks);
+  const g = groupOf(d, '') || { entries: [], looseNumbers: [] };
+  check('配对用 50 不用 5', names(g.entries).join(',') === 'S=50,M=30,L=20,XL=10', names(g.entries).join(','));
+  check('数字池无残留 5', !g.looseNumbers.includes(5), JSON.stringify(g.looseNumbers));
+}
+
+// ============ T8 Bug1 护栏：表格上下行同 x 数字不误删 ============
+console.log('T8 表格行同 x 不误删');
+{
+  const blocks = [blk('50', 20, 10, 4, 2), blk('5', 20, 12.5, 4, 2)];
+  const dd = api.dedupSplitNumberBlocks(blocks);
+  check('两行数字都保留', dd.blocks.length === 2 && dd.notes.length === 0, JSON.stringify(dd.blocks.map(b => b.text)));
+}
+
+// ============ T9 Bug2 纵排 221 拒绝 ============
+console.log('T9 Bug2 221=2 拒绝');
+{
+  const blocks = [blk('221', 10, 20, 4, 2), blk('2', 16, 20, 4, 2), blk('S', 24, 20, 4, 2), blk('50', 30, 20, 4, 2)];
+  const d = api.detectSizes(blocks);
+  const all = (d.groups || []).reduce((s, g) => s.concat(g.entries.map(e => e.name)), []);
+  const g = groupOf(d, '') || { pendingSizes: [], looseNumbers: [] };
+  check('无 221 条目', !all.includes('221'), all.join(','));
+  check('S 落待配对', g.pendingSizes.includes('S'), JSON.stringify(g.pendingSizes));
+  check('50 进数字池', g.looseNumbers.includes(50), JSON.stringify(g.looseNumbers));
+}
+
+// ============ T10 Bug2 显式数字尺码：栅格保留 / 非栅格拒绝 ============
+console.log('T10 显式 110:20 与 221:2');
+{
+  const e1 = api.parseLineSizes('110:20 115:30');
+  check('110=20 115=30 仍识别', names(e1).join(',') === '110=20,115=30', names(e1).join(','));
+  const e2 = api.parseLineSizes('221:2');
+  check('221:2 不识别', e2.length === 0, names(e2).join(','));
+  check('sizeTokenName 白名单', api.sizeTokenName('221') === '' && api.sizeTokenName('220') === '220' && api.sizeTokenName('S') === 'S' && api.sizeTokenName('均码') === '均码', '');
+  check('手动宽口径保留 221', api.manualSizeTokenName('221') === '221', api.manualSizeTokenName('221'));
+}
+
+// ============ T11 多颜色竖表：表头 + 黑/白两行 ============
+console.log('T11 多颜色竖表');
+{
+  const blocks = [
+    blk('颜色', 4, 10, 4, 2), blk('S', 20, 10, 4, 2), blk('M', 30, 10, 4, 2), blk('L', 40, 10, 4, 2), blk('XL', 50, 10, 4, 2), blk('数量', 58, 10, 4, 2),
+    blk('黑色', 4, 14, 4, 2), blk('10', 20, 14, 4, 2), blk('20', 30, 14, 4, 2), blk('30', 40, 14, 4, 2), blk('10', 50, 14, 4, 2),
+    blk('白色', 4, 18, 4, 2), blk('5', 20, 18, 4, 2), blk('15', 30, 18, 4, 2), blk('25', 40, 18, 4, 2), blk('5', 50, 18, 4, 2),
+    blk('合计', 4, 22, 4, 2), blk('15', 20, 22, 4, 2), blk('35', 30, 22, 4, 2), blk('55', 40, 22, 4, 2), blk('15', 50, 22, 4, 2)
+  ];
+  const d = api.detectSizes(blocks);
+  const bk = groupOf(d, '黑色'), wh = groupOf(d, '白色');
+  check('黑色组 S=10 M=20 L=30 XL=10', !!bk && names(bk.entries).join(',') === 'S=10,M=20,L=30,XL=10', bk ? names(bk.entries).join(',') : '无黑色组');
+  check('白色组 S=5 M=15 L=25 XL=5', !!wh && names(wh.entries).join(',') === 'S=5,M=15,L=25,XL=5', wh ? names(wh.entries).join(',') : '无白色组');
+  check('合计行未参与配对', !names(bk.entries).includes('S=15') && !names(wh.entries).includes('S=15'), '');
+}
+
+// ============ T12 多颜色横排：颜色行内纵排交替 ============
+console.log('T12 多颜色横排');
+{
+  const blocks = [
+    blk('黑色', 4, 14, 4, 2), blk('S', 20, 14, 4, 2), blk('50', 26, 14, 4, 2), blk('M', 34, 14, 4, 2), blk('30', 40, 14, 4, 2),
+    blk('白色', 4, 20, 4, 2), blk('S', 20, 20, 4, 2), blk('10', 26, 20, 4, 2), blk('M', 34, 20, 4, 2), blk('6', 40, 20, 4, 2)
+  ];
+  const d = api.detectSizes(blocks);
+  const bk = groupOf(d, '黑色'), wh = groupOf(d, '白色');
+  check('黑色 S=50 M=30', !!bk && names(bk.entries).join(',') === 'S=50,M=30', bk ? names(bk.entries).join(',') : '无黑色组');
+  check('白色 S=10 M=6', !!wh && names(wh.entries).join(',') === 'S=10,M=6', wh ? names(wh.entries).join(',') : '无白色组');
+  check('数量不跨色入池', !(bk && bk.looseNumbers.includes(10)) && !(wh && wh.looseNumbers.includes(50)), JSON.stringify({ bk: bk && bk.looseNumbers, wh: wh && wh.looseNumbers }));
+}
+
+// ============ T13 继承规则：颜色行下方近距数量行 ============
+console.log('T13 颜色继承');
+{
+  const blocks = [
+    blk('黑色', 4, 14, 4, 2),
+    blk('S', 20, 17, 4, 2), blk('50', 26, 17, 4, 2), blk('M', 34, 17, 4, 2), blk('30', 40, 17, 4, 2)
+  ];
+  const lines = api.buildLines(blocks);
+  const colors = api.assignLineColors(lines);
+  check('数量行继承黑色', colors[colors.length - 1] === '黑色', JSON.stringify(colors));
+  const d = api.detectSizes(blocks);
+  const bk = groupOf(d, '黑色');
+  check('黑色 S=50 M=30', !!bk && names(bk.entries).join(',') === 'S=50,M=30', bk ? names(bk.entries).join(',') : '无黑色组');
+}
+
+// ============ T14 颜色组上限 ============
+console.log('T14 颜色组上限');
+{
+  const colors = ['红色', '蓝色', '绿色', '黄色', '紫色', '灰色', '棕色'];
+  const blocks = [];
+  colors.forEach((c, i) => {
+    blocks.push(blk(c, 4, 10 + i * 4, 4, 2));
+    blocks.push(blk('S', 20, 10 + i * 4, 4, 2));
+    blocks.push(blk('5', 26, 10 + i * 4, 4, 2));
+  });
+  const d = api.detectSizes(blocks);
+  const named = (d.groups || []).filter(g => g.name);
+  check('命名颜色组不超过 6', named.length === 6, JSON.stringify(named.map(g => g.name)));
+  const un = groupOf(d, '');
+  check('第 7 色归未分色', !!un && names(un.entries).includes('S=5'), un ? names(un.entries).join(',') : '无未分色组');
+}
+
+// ============ T15 颜色词判定边界 ============
+console.log('T15 detectColorToken 边界');
+{
+  const cases = [
+    ['黑色', '黑色'], ['黑', '黑色'], ['黑S', '黑色'], ['黑100', '黑色'], ['米色', '米色'], ['藏青', '藏青色'],
+    ['navy', 'navy'], ['主布色', ''], ['颜色', ''], ['S', ''], ['XL', ''], ['50', ''], ['均码', ''],
+    ['白底黑花', ''], ['红酒', ''], ['厘米', ''], ['卡其S', '卡其色']
+  ];
+  let bad = [];
+  cases.forEach(([inp, want]) => {
+    const got = api.detectColorToken(inp);
+    if (got !== want) bad.push(inp + '→' + got + '(want ' + want + ')');
+  });
+  check('边界用例全部通过', bad.length === 0, bad.join('; '));
+}
+
+// ============ T16 B0823-10 回归：同行相邻两个同值 50 不被当重影删除 ============
+console.log('T16 同行同值 50/50 不误删（用户场景）');
+{
+  // 白色行 S=50 M=50 L=70 XL=30：手写框漂移后两个 50 框中心距仅 1.0（纵向全交叠、横向挤在一起）
+  const twin = [blk('50', 13.6, 14, 2, 2), blk('50', 14.6, 14, 2, 2)];
+  const dd0 = api.dedupSplitNumberBlocks(twin);
+  check('同行相邻两个 50 都保留', dd0.blocks.length === 2 && dd0.notes.length === 0, JSON.stringify(dd0.blocks.map(b => b.text)));
+  const blocks = [
+    blk('颜色', 4, 10, 4, 2), blk('S', 12, 10, 3, 2), blk('M', 16, 10, 3, 2), blk('L', 20, 10, 3, 2), blk('XL', 24, 10, 3, 2),
+    blk('白色', 4, 14, 4, 2), blk('50', 13.6, 14, 2, 2), blk('50', 14.6, 14, 2, 2), blk('70', 20, 14, 3, 2), blk('30', 24, 14, 3, 2)
+  ];
+  const dd = api.dedupSplitNumberBlocks(blocks);
+  check('全图去重不删这两个 50', dd.blocks.filter(b => b.text === '50').length === 2, '');
+  const d = api.detectSizes(dd.blocks);
+  const wh = groupOf(d, '白色');
+  check('白色组四码全配 S=50 M=50 L=70 XL=30', !!wh && names(wh.entries).join(',') === 'S=50,M=50,L=70,XL=30', wh ? names(wh.entries).join(',') : '无白色组');
+  check('两个 50 一对一分配（无多对一）', !!wh && wh.entries.filter(e => e.qty === 50).length === 2 && !wh.pendingSizes.includes('M'), wh ? JSON.stringify(wh.pendingSizes) : '');
+}
+
+// ============ T17 B0823-10：真双重识别框（几乎完全重叠）仍去重 ============
+console.log('T17 双重识别框仍删');
+{
+  const twin = [blk('50', 20, 14, 4, 2), blk('50', 20.2, 14.1, 4, 2)];
+  const dd = api.dedupSplitNumberBlocks(twin);
+  check('几乎完全重叠的同值框删一个', dd.blocks.length === 1 && dd.notes.length === 1, JSON.stringify(dd.blocks.map(b => b.text)));
+}
+
+// ============ T18 B0823-11 回归：小计列数字不越界配给最右尺码（HC25） ============
+console.log('T18 小计列 78 不配给 2XL（带小计文字）');
+{
+  // 2XL 列下的 5 被 OCR 漏识；78 是同行小计列（距 2XL 一列，旧逻辑会被就近抢配）
+  const blocks = [
+    blk('S', 10, 10, 3, 2), blk('M', 18, 10, 3, 2), blk('L', 26, 10, 3, 2), blk('XL', 34, 10, 3, 2), blk('2XL', 42, 10, 4, 2),
+    blk('棕色', 2, 14, 4, 2), blk('50', 10, 14, 3, 2), blk('30', 18, 14, 3, 2), blk('20', 26, 14, 3, 2), blk('10', 34, 14, 3, 2), blk('小计', 45, 14, 4, 2), blk('78', 50, 14, 3, 2)
+  ];
+  const d = api.detectSizes(blocks);
+  const br = groupOf(d, '棕色');
+  check('棕色组 S=50 M=30 L=20 XL=10', !!br && names(br.entries).join(',') === 'S=50,M=30,L=20,XL=10', br ? names(br.entries).join(',') : '无棕色组');
+  check('2XL 未被误配 78', !!br && !br.entries.some(e => e.name === '2XL'), br ? names(br.entries).join(',') : '');
+  check('2XL 留待配对', !!br && br.pendingSizes.includes('2XL'), br ? JSON.stringify(br.pendingSizes) : '');
+}
+console.log('T18b 小计文字漏识时列边界兜底');
+{
+  const blocks = [
+    blk('S', 10, 10, 3, 2), blk('M', 18, 10, 3, 2), blk('L', 26, 10, 3, 2), blk('XL', 34, 10, 3, 2), blk('2XL', 42, 10, 4, 2),
+    blk('棕色', 2, 14, 4, 2), blk('50', 10, 14, 3, 2), blk('30', 18, 14, 3, 2), blk('20', 26, 14, 3, 2), blk('10', 34, 14, 3, 2), blk('78', 50, 14, 3, 2)
+  ];
+  const d = api.detectSizes(blocks);
+  const br = groupOf(d, '棕色');
+  check('四码正常配', !!br && names(br.entries).join(',') === 'S=50,M=30,L=20,XL=10', br ? names(br.entries).join(',') : '无棕色组');
+  check('78 不越界配 2XL', !!br && !br.entries.some(e => e.qty === 78 && e.name === '2XL'), br ? names(br.entries).join(',') : '');
+  check('2XL 留待配对', !!br && br.pendingSizes.includes('2XL'), br ? JSON.stringify(br.pendingSizes) : '');
+  check('78 留在数字池供人工', !!br && br.looseNumbers.includes(78), br ? JSON.stringify(br.looseNumbers) : '');
+}
+
+// ============ T19 B0823-12：漏码数学推导（小计 - 已配之和） ============
+function hc25Blocks(opts) {
+  // HC25 棕色行布局：S M L XL 2XL 表头（step 8），2XL 的 5 漏识
+  const b = [
+    blk('S', 10, 10, 3, 2), blk('M', 18, 10, 3, 2), blk('L', 26, 10, 3, 2), blk('XL', 34, 10, 3, 2), blk('2XL', 42, 10, 4, 2),
+    blk('棕色', 2, 14, 4, 2), blk('7', 10, 14, 3, 2), blk('23', 18, 14, 3, 2), blk('26', 26, 14, 3, 2)
+  ];
+  if (!opts.noXL) b.push(blk('17', 34, 14, 3, 2));
+  if (opts.withLabel) b.push(blk('小计', 45, 14, 4, 2));
+  if (opts.summary !== null) b.push(blk(String(opts.summary || 78), 48, 14, 3, 2));
+  return b;
+}
+console.log('T19a 单码漏识 + 小计在 → 推导 2XL=5');
+{
+  const d = api.detectSizes(hc25Blocks({ withLabel: true, summary: 78 }));
+  const br = groupOf(d, '棕色');
+  check('S=7 M=23 L=26 XL=17 2XL=5', !!br && names(br.entries).join(',') === 'S=7,M=23,L=26,XL=17,2XL=5', br ? names(br.entries).join(',') : '无棕色组');
+  check('推导项带 inferred 标注', !!br && (br.entries.find(e => e.name === '2XL') || {}).inferred === true, '');
+  check('2XL 不再待配对', !!br && !br.pendingSizes.includes('2XL'), br ? JSON.stringify(br.pendingSizes) : '');
+  check('汇总值 78 已从池中消耗', !!br && !br.looseNumbers.includes(78), br ? JSON.stringify(br.looseNumbers) : '');
+  check('配对日志含推导记录', (d.debug || []).some(s => s.includes('漏码推导') && s.includes('2XL=5')), JSON.stringify(d.debug));
+}
+console.log('T19b 两个尺码漏识 → 不推导');
+{
+  const d = api.detectSizes(hc25Blocks({ withLabel: true, summary: 78, noXL: true }));
+  const br = groupOf(d, '棕色');
+  check('XL 与 2XL 都保持待配对', !!br && br.pendingSizes.includes('XL') && br.pendingSizes.includes('2XL'), br ? JSON.stringify(br.pendingSizes) : '');
+  check('无推导条目', !!br && !br.entries.some(e => e.inferred), br ? names(br.entries).join(',') : '');
+  check('配对日志写明未触发原因', (d.debug || []).some(s => s.includes('漏码推导未触发') && s.includes('待配尺码有2个')), JSON.stringify(d.debug));
+  check('推导不成立时 78 回落数字池', !!br && br.looseNumbers.includes(78), br ? JSON.stringify(br.looseNumbers) : '');
+}
+console.log('T19c 小计也漏识 → 不触发');
+{
+  const d = api.detectSizes(hc25Blocks({ withLabel: false, summary: null }));
+  const br = groupOf(d, '棕色');
+  check('2XL 保持待配对', !!br && br.pendingSizes.includes('2XL') && !br.entries.some(e => e.inferred), br ? JSON.stringify(br.pendingSizes) : '');
+  check('配对日志记录汇总候选为 0', (d.debug || []).some(s => s.includes('漏码推导未触发：汇总候选为 0')), JSON.stringify(d.debug));
+}
+console.log('T19d 推导结果为负 → 不推导');
+{
+  const d = api.detectSizes(hc25Blocks({ withLabel: true, summary: 70 }));
+  const br = groupOf(d, '棕色');
+  check('2XL 保持待配对且无推导', !!br && br.pendingSizes.includes('2XL') && !br.entries.some(e => e.name === '2XL'), br ? names(br.entries).join(',') : '');
+}
+console.log('T19e 小计文字漏识但 78 识别到（列界右缘路径）→ 仍推导');
+{
+  const d = api.detectSizes(hc25Blocks({ withLabel: false, summary: 78 }));
+  const br = groupOf(d, '棕色');
+  check('2XL=5 推导成功', !!br && names(br.entries).join(',') === 'S=7,M=23,L=26,XL=17,2XL=5', br ? names(br.entries).join(',') : '');
+  check('推导项带 inferred 标注', !!br && (br.entries.find(e => e.name === '2XL') || {}).inferred === true, '');
+}
+
+// ============ T20 B0823-15：通道无关兜底收集（HC25 真实布局：混排通道 + 双78） ============
+// 混排行（表头判定失败走混排）+ 小计标签在 78 正上方（垂直式）+ 合计行 78（水平式）
+function hc25MixedBlocks(totalValue) {
+  return [
+    blk('棕色', 2, 20, 4, 2),
+    blk('S', 12, 20, 3, 2), blk('7', 18, 20, 3, 2), blk('M', 26, 20, 3, 2), blk('23', 32, 20, 3, 2),
+    blk('L', 40, 20, 3, 2), blk('26', 46, 20, 3, 2), blk('XL', 54, 20, 3, 2), blk('17', 60, 20, 3, 2),
+    blk('2XL', 68, 20, 4, 2), blk('78', 80, 20, 3, 2),
+    blk('小计', 79, 17.5, 4, 1.5),
+    blk('合计', 72, 24, 4, 2), blk(String(totalValue || 78), 80, 24, 3, 2)
+  ];
+}
+console.log('T20a 混排通道 + 双78兜底去重 → 推导 2XL=5');
+{
+  const d = api.detectSizes(hc25MixedBlocks(78));
+  const br = groupOf(d, '棕色');
+  check('混排四码 S=7 M=23 L=26 XL=17', !!br && names(br.entries).join(',').includes('S=7') && names(br.entries).join(',').includes('XL=17'), br ? names(br.entries).join(',') : '无棕色组');
+  check('兜底收集后推导 2XL=5', !!br && names(br.entries).join(',') === 'S=7,M=23,L=26,XL=17,2XL=5', br ? names(br.entries).join(',') : '');
+  check('推导项带 inferred 标注', !!br && (br.entries.find(e => e.name === '2XL') || {}).inferred === true, '');
+  check('池中 78 全部清空', !!br && !br.looseNumbers.includes(78), br ? JSON.stringify(br.looseNumbers) : '');
+  check('2XL 不再待配对', !!br && !br.pendingSizes.includes('2XL'), br ? JSON.stringify(br.pendingSizes) : '');
+  check('配对日志含兜底命中与推导行', (d.debug || []).some(s => s.includes('兜底命中')) && (d.debug || []).some(s => s.includes('漏码推导→ 2XL=5')), JSON.stringify(d.debug));
+}
+console.log('T20c 不同值汇总候选（78+90）→ 歧义不推导');
+{
+  const d = api.detectSizes(hc25MixedBlocks(90));
+  const br = groupOf(d, '棕色');
+  check('无推导条目', !!br && !br.entries.some(e => e.inferred), br ? names(br.entries).join(',') : '');
+  check('2XL 保持待配对', !!br && br.pendingSizes.includes('2XL'), br ? JSON.stringify(br.pendingSizes) : '');
+  check('78/90 回落池供人工', !!br && br.looseNumbers.includes(78) && br.looseNumbers.includes(90), br ? JSON.stringify(br.looseNumbers) : '');
+  check('配对日志写明候选歧义', (d.debug || []).some(s => s.includes('漏码推导未触发') && s.includes('汇总候选有2个')), JSON.stringify(d.debug));
+}
+console.log('T21 小计文字+合计行全漏识 → 右缘列界路径仍推导');
+{
+  const blocks = [
+    blk('棕色', 2, 20, 4, 2),
+    blk('S', 12, 20, 3, 2), blk('7', 18, 20, 3, 2), blk('M', 26, 20, 3, 2), blk('23', 32, 20, 3, 2),
+    blk('L', 40, 20, 3, 2), blk('26', 46, 20, 3, 2), blk('XL', 54, 20, 3, 2), blk('17', 60, 20, 3, 2),
+    blk('2XL', 68, 20, 4, 2), blk('78', 80, 20, 3, 2)
+  ];
+  const d = api.detectSizes(blocks);
+  const br = groupOf(d, '棕色');
+  check('右缘路径收集后推导 2XL=5', !!br && names(br.entries).join(',') === 'S=7,M=23,L=26,XL=17,2XL=5', br ? names(br.entries).join(',') : '');
+  check('配对日志含右缘列界兜底命中', (d.debug || []).some(s => s.includes('兜底命中') && s.includes('右缘列界')), JSON.stringify(d.debug));
+}
+
+console.log('');
+console.log('结果: ' + passed + ' 通过, ' + failed + ' 失败');
+process.exit(failed ? 1 : 0);

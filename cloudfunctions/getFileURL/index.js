@@ -35,18 +35,19 @@ exports.main = async (event) => {
   }
 
   try {
-    const result = await cloud.getTempFileURL({
-      fileList: cloudFiles
-    })
-
-    // 构建 fileID -> tempFileURL 的映射
+    // getTempFileURL 单次最多 50 个文件，超出会被截断，这里按 50 分批请求后合并
+    const BATCH = 50
     const urlMap = {}
-    if (result.fileList && Array.isArray(result.fileList)) {
-      result.fileList.forEach(item => {
-        if (item.fileID && item.tempFileURL) {
-          urlMap[item.fileID] = item.tempFileURL
-        }
-      })
+    for (let i = 0; i < cloudFiles.length; i += BATCH) {
+      const batch = cloudFiles.slice(i, i + BATCH)
+      const result = await cloud.getTempFileURL({ fileList: batch })
+      if (result.fileList && Array.isArray(result.fileList)) {
+        result.fileList.forEach(item => {
+          if (item.fileID && item.tempFileURL) {
+            urlMap[item.fileID] = item.tempFileURL
+          }
+        })
+      }
     }
 
     // 返回与输入顺序一致的结果，非 cloud:// 的项原样返回

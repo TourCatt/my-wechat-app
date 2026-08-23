@@ -31,18 +31,27 @@ Component({
 
   data: {
     allSizes: [],
-    currentIndex: 0,
-    displaySizes: [] // 滑动窗口内显示的尺码
+    currentIndex: 0
   },
 
   observers: {
-    'type, defaultCenter, numberStep, numberMin, numberMax': function () {
+    // 五个属性任一“真正变化”才重建尺码表；父组件重设同值时不应重置用户当前锚点
+    'type, defaultCenter, numberStep, numberMin, numberMax': function (type, defaultCenter, numberStep, numberMin, numberMax) {
+      const key = [type, defaultCenter, numberStep, numberMin, numberMax].join('|');
+      if (key === this._lastInitKey) return;
+      this._lastInitKey = key;
       this.initSizes();
+    },
+    // 受控属性同步到内部副本：快速连点两个尺码时，第二次点击基于本地副本计算，
+    // 不会因父组件 setData 尚未回写而丢失第一次选择
+    selected(v) {
+      this._selectedCache = Array.isArray(v) ? [...v] : [];
     }
   },
 
   lifetimes: {
     attached() {
+      this._selectedCache = Array.isArray(this.properties.selected) ? [...this.properties.selected] : [];
       this.initSizes();
     }
   },
@@ -54,9 +63,18 @@ Component({
       if (type === 'alpha') {
         all = [...ALPHA_SIZES];
       } else {
+        // 防护：numberStep 为 0/负数/NaN 时 for 循环永不前进会冻结小程序；
+        // numberMin >= numberMax 时尺码表为空
+        const step = Math.abs(Number(numberStep)) || 5;
+        let min = Number(numberMin);
+        let max = Number(numberMax);
+        if (!Number.isFinite(min)) min = 100;
+        if (!Number.isFinite(max)) max = 250;
         all = [];
-        for (let i = numberMin; i <= numberMax; i += numberStep) {
-          all.push(String(i));
+        if (min < max) {
+          for (let i = min; i <= max; i += step) {
+            all.push(String(i));
+          }
         }
       }
       // 确定默认锚点索引
@@ -66,14 +84,6 @@ Component({
         if (idx >= 0) centerIdx = idx;
       }
       this.setData({ allSizes: all, currentIndex: centerIdx });
-      this.updateDisplayWindow();
-    },
-
-    updateDisplayWindow() {
-      const { allSizes, currentIndex } = this.data;
-      const start = Math.max(0, currentIndex - 2);
-      const end = Math.min(allSizes.length, currentIndex + 3);
-      this.setData({ displaySizes: allSizes.slice(start, end) });
     },
 
     // 点击某个尺码 → 设为当前并加入已选
@@ -82,37 +92,34 @@ Component({
       const idx = this.data.allSizes.indexOf(size);
       if (idx < 0) return;
       this.setData({ currentIndex: idx });
-      this.updateDisplayWindow();
       this.addSelected(size);
     },
 
     addSelected(size) {
-      const selected = this.properties.selected || [];
+      const selected = this._selectedCache || [];
       if (selected.includes(size)) return;
       const next = [...selected, size];
+      this._selectedCache = next;
       this.triggerEvent('change', { selected: next });
-      this.triggerEvent('select', { size });
     },
 
     onRemove(e) {
       const size = e.currentTarget.dataset.size;
-      const selected = this.properties.selected || [];
+      const selected = this._selectedCache || [];
       const next = selected.filter(s => s !== size);
+      this._selectedCache = next;
       this.triggerEvent('change', { selected: next });
-      this.triggerEvent('remove', { size });
     },
 
     // 左移/右移按钮（辅助滑动）
     onPrev() {
       if (this.data.currentIndex > 0) {
         this.setData({ currentIndex: this.data.currentIndex - 1 });
-        this.updateDisplayWindow();
       }
     },
     onNext() {
       if (this.data.currentIndex < this.data.allSizes.length - 1) {
         this.setData({ currentIndex: this.data.currentIndex + 1 });
-        this.updateDisplayWindow();
       }
     },
 

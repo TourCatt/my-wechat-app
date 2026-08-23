@@ -2,7 +2,7 @@
 <block wx:if="{{contentReady}}">
 
   <!-- 顶部标题与搜索入口 -->
-  <view class="head"><view><view class="eyebrow">MASTER DATA</view><view class="title">基础资料</view><view class="muted">先创建公司、工人和工序模板</view></view><view class="head-right"><text class="head-icon">⚙</text><view class="search-icon press-scale" bindtap="toggleSearch">{{searchOpen ? '✕' : '🔍'}}</view></view></view>
+  <view class="head"><view><view class="title">基础资料</view><view class="muted">先创建公司、工人和工序模板</view></view><view class="head-right"><text class="head-icon">⚙</text><view class="search-icon press-scale" bindtap="toggleSearch">{{searchOpen ? '✕' : '🔍'}}</view></view></view>
 
   <!-- 搜索面板（点击图标展开 / 收起；公司/工人/模板按名称搜索，日期按入职/创建时间） -->
   <view class="search-panel {{searchOpen ? 'expanded' : ''}}">
@@ -115,8 +115,8 @@
   </swiper>
 
   <!-- 编辑弹窗：遮罩渐变 + 底部滑入/滑出动画 -->
-  <view wx:if="{{showEditor}}" class="modal-mask {{editorClosing ? 'anim-mask-out' : 'anim-mask-in'}}">
-    <view class="modal {{editorClosing ? 'anim-modal-out' : 'anim-modal-in'}}" style="top: calc(50% - {{keyboardHeight / 2}}px); max-height: calc(75vh - {{keyboardHeight}}px);">
+  <view wx:if="{{showEditor}}" class="modal-mask {{editorClosing ? 'anim-mask-out' : 'anim-mask-in'}}" bindtap="closeEditor">
+    <view class="modal {{editorClosing ? 'anim-modal-out' : 'anim-modal-in'}}" style="top: calc(50% - {{keyboardHeight / 2}}px); max-height: calc(75vh - {{keyboardHeight}}px);" catchtap="stopPropagation">
       <view class="modal-head"><text>{{editorTitle}}</text><view class="close" bindtap="closeEditor">×</view></view>
       <view wx:if="{{currentTab===0}}"><view class="field"><text class="label">公司名称 *</text><input class="input" placeholder="请输入公司名称" data-key="name" value="{{form.name}}" cursor-spacing="24" bindinput="inputForm"/></view><view class="field"><text class="label">联系人</text><input class="input" placeholder="请输入联系人" data-key="contact" value="{{form.contact}}" cursor-spacing="24" bindinput="inputForm"/></view><view class="field"><text class="label">联系电话</text><input class="input" type="number" placeholder="请输入手机号" data-key="phone" value="{{form.phone}}" cursor-spacing="24" bindinput="inputForm"/></view></view>
       <view wx:elif="{{currentTab===1}}"><view class="field"><text class="label">工人姓名 *</text><input class="input" placeholder="请输入姓名" data-key="name" value="{{form.name}}" cursor-spacing="24" bindinput="inputForm"/></view><view class="field"><text class="label">入职日期</text><picker mode="date" value="{{form.hireDate}}" end="{{today}}" bindchange="pickHireDate"><view class="input">{{form.hireDate || '请选择入职日期'}}</view></picker></view><view class="hint">工人可在每张生产单的每道工序中自由分配；同一个人可以做多道工序。</view></view>

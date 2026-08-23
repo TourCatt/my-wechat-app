@@ -1,7 +1,7 @@
 .page { padding: 24rpx 32rpx; background: #FDF8F3; min-height: 100vh; box-sizing: border-box; }
 .intro { margin-bottom: 22rpx; }
 .title { font-size: 34rpx; font-weight: 600; color: #5D4037; margin-bottom: 10rpx; }
-.muted { font-size: 26rpx; color: #999; line-height: 1.4; }
+.muted { font-size: 28rpx; color: #666; line-height: 1.4; }
 
 /* 图片容器 */
 .frame { position: relative; background: #172033; border-radius: 16rpx; overflow: hidden; min-height: 400rpx; margin-bottom: 30rpx; box-shadow: 0 4rpx 12rpx rgba(0,0,0,0.1); }
@@ -9,22 +9,22 @@
 .ocr-layer { position: absolute; inset: 0; }
 
 /* 图片上的文字框 */
-.ocr-block { position: absolute; box-sizing: border-box; border: 2rpx solid rgba(142,151,164,.6); background: rgba(70,78,91,.3); border-radius: 6rpx; color: #fff; font-size: 20rpx; line-height: 1.2; padding: 2rpx 4rpx; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.ocr-block label { position: absolute; right: 0; top: 0; border-radius: 0 4rpx 0 6rpx; padding: 2rpx 6rpx; font-size: 16rpx; background: rgba(0,0,0,.5); color: #fff; }
+.ocr-block { position: absolute; box-sizing: border-box; border: 2rpx solid rgba(255,255,255,.8); background: rgba(0,0,0,.55); border-radius: 6rpx; color: #fff; font-size: 28rpx; line-height: 1.2; padding: 2rpx 6rpx; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ocr-block label { position: absolute; right: 0; top: 0; border-radius: 0 4rpx 0 6rpx; padding: 2rpx 8rpx; font-size: 24rpx; background: rgba(0,0,0,.65); color: #fff; }
 
 /* 快捷标记列表区域 */
 .text-list-container { background: #fff; border-radius: 16rpx; padding: 24rpx; margin-bottom: 30rpx; box-shadow: 0 2rpx 8rpx rgba(0,0,0,0.05); }
 .list-header { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 20rpx; border-bottom: 1rpx solid #eee; padding-bottom: 10rpx; }
 .list-title { font-size: 30rpx; font-weight: 600; color: #333; }
-.list-subtitle { font-size: 22rpx; color: #999; }
+.list-subtitle { font-size: 26rpx; color: #666; }
 
 .text-list-body { display: flex; flex-wrap: wrap; gap: 16rpx; }
-.text-item { 
-  padding: 12rpx 20rpx; 
-  background: #f0f2f5; 
-  border-radius: 8rpx; 
-  font-size: 26rpx; 
-  color: #555; 
+.text-item {
+  padding: 12rpx 20rpx;
+  background: #f0f2f5;
+  border-radius: 8rpx;
+  font-size: 30rpx;
+  color: #333;
   border: 1rpx solid transparent;
   transition: transform 0.2s ease, background-color 0.2s ease;
 }
@@ -33,15 +33,97 @@
 .card.guide { background: #fff; border-radius: 16rpx; padding: 24rpx; margin-bottom: 40rpx; }
 .guide-title { font-size: 30rpx; font-weight: 700; margin-bottom: 16rpx; }
 .tag-summary { display: flex; gap: 12rpx; flex-wrap: wrap; margin-bottom: 16rpx; }
-.tag-summary text { border-radius: 20rpx; padding: 8rpx 16rpx; font-size: 22rpx; font-weight: 500; }
-.summary-company { color: #E8833A; background: #FDF3EB; }
-.summary-style { color: #0a9b68; background: #e8faf3; }
-.summary-quantity { color: #d96d00; background: #fff0dc; }
-.summary-price { color: #8751c0; background: #f2e9fc; }
-.hint { color: #bbb; font-size: 22rpx; line-height: 1.5; }
+.tag-summary text { border-radius: 20rpx; padding: 8rpx 16rpx; font-size: 26rpx; font-weight: 500; }
+.summary-company { color: #B85C19; background: #FDF3EB; }
+.summary-style { color: #2E7D32; background: #e8faf3; }
+.summary-quantity { color: #A65400; background: #fff0dc; }
+.summary-price { color: #6B3FA0; background: #f2e9fc; }
+.summary-size { color: #175E9E; background: #e8f3fb; }
+.hint { color: #666; font-size: 26rpx; line-height: 1.5; }
+
+/* 已配对尺码卡片（页面顶部常驻，点击撤销重选） */
+.paired-card { background: #fff; border-radius: 16rpx; padding: 24rpx; margin-bottom: 22rpx; box-shadow: 0 2rpx 8rpx rgba(0, 0, 0, 0.05); }
+
+/* 颜色标签栏（多颜色分尺码）：已配对卡顶部横向切换 + 底部添加入口 */
+.color-tabs { white-space: nowrap; margin-bottom: 16rpx; }
+.color-tab { display: inline-block; margin-right: 12rpx; padding: 10rpx 24rpx; background: #f0f2f5; color: #555; border-radius: 28rpx; font-size: 26rpx; font-weight: 500; }
+.color-tab-active { background: #E8833A; color: #fff; font-weight: 600; }
+.color-tab-add { background: #fff; color: #B85C19; border: 1rpx dashed #B85C19; }
+.add-color-link { padding: 10rpx 0; font-size: 26rpx; color: #B85C19; font-weight: 500; }
+.paired-title { font-size: 28rpx; font-weight: 600; color: #2E7D32; margin-bottom: 14rpx; }
+.paired-chip { background: #e8faf3; color: #2E7D32; border-color: #b9e9d4; }
+.chip-undo { margin-left: 10rpx; color: #2E7D32; font-weight: 700; }
+.paired-total { margin-top: 6rpx; font-size: 24rpx; color: #666; }
+
+/* 尺码明细标签（点击移除） */
+.size-section { margin-top: 16rpx; padding-top: 16rpx; border-top: 1rpx dashed #eee; }
+.size-section-title { font-size: 26rpx; font-weight: 600; color: #333; margin-bottom: 14rpx; }
+.size-section-sub { font-size: 26rpx; color: #666; font-weight: 400; margin-left: 12rpx; }
+.size-chips { display: flex; flex-wrap: wrap; gap: 14rpx; margin-bottom: 14rpx; }
+.size-chip { padding: 10rpx 18rpx; background: #e8f3fb; color: #175E9E; border: 1rpx solid #bcd8ef; border-radius: 10rpx; font-size: 28rpx; font-weight: 500; }
+.chip-close { margin-left: 10rpx; color: #c0392b; font-weight: 700; }
+
+/* 标记为尺码的文字框/标签高亮 */
+.ocr-block.tag-size { border-color: #1f6fb2; background: rgba(31, 111, 178, 0.35); }
+.text-item.tag-size { background: #e8f3fb; color: #175E9E; border-color: #bcd8ef; }
+
+/* 待配对尺码标签 + 散装数字 */
+.pending-chip { background: #fff7e8; color: #8a4a00; border-color: #f3d9ac; }
+.chip-add { margin-left: 10rpx; color: #8a4a00; font-weight: 700; }
+.loose-wrap { display: flex; flex-wrap: wrap; gap: 12rpx; align-items: center; margin-top: 4rpx; }
+.loose-label { font-size: 26rpx; color: #666; }
+.loose-num { padding: 8rpx 16rpx; background: #f0f2f5; border-radius: 8rpx; font-size: 26rpx; color: #555; }
+
+/* 手动关联数量弹窗 */
+.assign-mask { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: flex; align-items: center; justify-content: center; z-index: 50; }
+.assign-modal { width: 580rpx; max-height: 80vh; overflow-y: auto; background: #fff; border-radius: 20rpx; padding: 32rpx; box-sizing: border-box; }
+.assign-title { font-size: 32rpx; font-weight: 600; color: #333; margin-bottom: 24rpx; }
+.assign-nums { display: flex; flex-wrap: wrap; gap: 16rpx; margin-bottom: 24rpx; }
+.assign-num { min-width: 96rpx; text-align: center; padding: 16rpx 22rpx; background: #fff0dc; color: #A65400; border-radius: 10rpx; font-size: 30rpx; font-weight: 600; }
+.assign-row { display: flex; gap: 16rpx; align-items: center; margin-top: 16rpx; }
+.assign-input { flex: 1; height: 76rpx; line-height: 76rpx; background: #f5f6f8; border-radius: 10rpx; padding: 0 20rpx; font-size: 28rpx; }
+.assign-ok { background: #E8833A; color: #fff; margin: 0; }
+.assign-footer { justify-content: flex-end; }
+.assign-ghost { background: #fff; color: #666; border: 1rpx solid #ddd; margin: 0; }
+
+/* 文字块标记菜单 */
+.tagmenu-list { display: flex; flex-direction: column; gap: 12rpx; }
+.tagmenu-item { padding: 22rpx; background: #f5f6f8; border-radius: 12rpx; font-size: 28rpx; color: #333; text-align: center; }
+.tagmenu-size { background: #e8f3fb; color: #175E9E; }
+.tagmenu-number { background: #e6f7f9; color: #0e7c86; }
+.tagmenu-ignore { background: #fff; color: #999; border: 1rpx solid #eee; }
+
+/* "数量"标记的配色（统计与文字框高亮） */
+.summary-number { color: #0e7c86; background: #e6f7f9; }
+.ocr-block.tag-number { border-color: #0e7c86; background: rgba(14, 124, 134, 0.35); }
+.text-item.tag-number { background: #e6f7f9; color: #0e7c86; border-color: #a8dfe5; }
+
+/* 配对日志调试区（手机上直接看诊断信息） */
+.debug-section { margin-top: 16rpx; padding-top: 16rpx; border-top: 1rpx dashed #eee; }
+.debug-toggle { font-size: 24rpx; color: #999; padding: 8rpx 0; }
+.debug-text { display: block; margin-top: 10rpx; padding: 16rpx; background: #f7f7f9; border-radius: 10rpx; font-size: 22rpx; line-height: 1.6; color: #555; word-break: break-all; white-space: pre-wrap; }
+
+/* 校验状态卡片（识别完成与每次修改后实时刷新；绿=通过 红=异常） */
+.validation-card { margin-bottom: 20rpx; padding: 20rpx 24rpx; border-radius: 12rpx; font-size: 26rpx; line-height: 1.6; }
+.validation-ok { background: #f6ffed; color: #389e0d; }
+.validation-bad { background: #fff1f0; color: #cf1322; }
+.validation-title { font-weight: 600; margin-bottom: 8rpx; }
+.validation-item { margin-top: 4rpx; }
 
 .bottom-actions { display: flex; gap: 20rpx; padding-bottom: 40rpx; }
 .bottom-actions button { flex: 1; height: 90rpx; line-height: 90rpx; margin: 0; font-size: 30rpx; border-radius: 45rpx; }
-.secondary-btn { background: #fff; color: #E8833A; border: 1rpx solid #E8833A; }
+.secondary-btn { background: #fff; color: #B85C19; border: 1rpx solid #B85C19; }
+
+/* 弹窗缩放动画（assign-modal 为 flex 居中，不能套用全局 modal 的 translate(-50%,-50%) 动画） */
+@keyframes assignPopupIn {
+  from { opacity: 0; transform: scale(0.8); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes assignPopupOut {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(0.8); }
+}
+.anim-popup-in { animation: assignPopupIn 0.3s cubic-bezier(0.4, 0, 0.2, 1) forwards; }
+.anim-popup-out { animation: assignPopupOut 0.22s cubic-bezier(0.4, 0, 0.2, 1) forwards; }
 .primary-btn { background: #E8833A; color: #fff; border: none; }
-.loading { text-align: center; padding: 200rpx 0; color: #999; }
+.loading { text-align: center; padding: 200rpx 0; color: #666; }

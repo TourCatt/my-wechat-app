@@ -1,6 +1,5 @@
 <view class="page" wx:if="{{order}}">
   <view class="order-hero">
-    <view class="eyebrow">PRODUCTION ORDER</view>
     <view class="hero-title">{{order.styleNumber}}</view>
     <view class="hero-company">{{companyName}} · 创建于 {{order.createDateText}}</view>
     <text class="hero-status">{{order.status}}</text>
@@ -12,11 +11,7 @@
   <view class="card overview card-item">
     <view>
       <text class="number">{{order.totalQuantity}}</text>
-      <text class="caption">额定总件数</text>
-    </view>
-    <view bindtap="openActualQtyEdit" class="actual-qty-cell">
-      <text class="number">{{order.actualCompletedQuantity}}</text>
-      <text class="caption">实际完成 ✏️</text>
+      <text class="caption">订单总件数</text>
     </view>
     <view>
       <text class="number">¥{{order.companyUnitPriceText}}</text>
@@ -34,7 +29,7 @@
       <view class="table-row table-head">
         <text>类型</text><text>颜色</text><text>数量</text>
       </view>
-      <block wx:for="{{itemRows}}">
+      <block wx:for="{{itemRows}}" wx:key="rid">
         <view class="table-row">
           <text>{{item.garment}}</text><text>{{item.color}}</text>
           <view class="qty-cell">
@@ -66,7 +61,7 @@
   <view class="section-title">工序进度 <text>点击工序分配工人</text></view>
   <view
     wx:for="{{processes}}"
-    wx:key="name"
+    wx:key="key"
     class="card process card-item hoverable"
     hover-class="item-hover"
     hover-stay-time="120"
@@ -76,16 +71,12 @@
   >
     <view class="process-row">
       <view class="process-name"><view class="dot"></view><text>{{item.name}}</text></view>
-      <view class="qty-compare">
-        <text class="actual-qty {{item.assigned < order.totalQuantity ? 'shortage' : ''}}">实际 {{item.assigned}}</text>
-        <text class="qty-sep">/</text>
-        <text class="rated-qty">额定 {{order.totalQuantity}} 件</text>
-        <text wx:if="{{item.assigned > order.totalQuantity}}" class="over-tag">超{{item.assigned - order.totalQuantity}}件</text>
-      </view>
+      <text class="blue">{{item.assigned}} / {{order.totalQuantity}} 件</text>
     </view>
-    <view class="size-breakdown" wx:if="{{item.sizeBreakdown}}">
-      <text wx:for="{{item.sizeBreakdown}}" wx:for-item="qty" wx:for-index="size" wx:key="size" class="size-tag">{{size}}:{{qty}}</text>
+    <view class="size-breakdown" wx:if="{{item.sizeBreakdownList.length}}">
+      <text wx:for="{{item.sizeBreakdownList}}" wx:for-item="sb" wx:key="name" class="size-tag">{{sb.name}}:{{sb.qty}}</text>
     </view>
+    <progress percent="{{item.percent}}" activeColor="#E8833A" backgroundColor="#F3E9E0" stroke-width="8"/>
   </view>
 
   <!-- 空状态：图标 + 提示文字 -->
@@ -114,51 +105,23 @@
       <button class="primary-btn modal-save" hover-class="btn-hover" bindtap="confirmSizeEdit">确认修改</button>
     </view>
   </view>
+</view>
 
-  <!-- 实际完成数量调整弹窗 -->
-  <view wx:if="{{showActualQtyModal}}" class="modal-mask {{modalClosing ? 'anim-mask-out' : 'anim-mask-in'}}" bindtap="closeActualQtyModal">
-    <view class="actual-qty-modal {{modalClosing ? 'anim-modal-out' : 'anim-modal-in'}}" style="top: calc(50% - {{keyboardHeight / 2}}px); max-height: calc(80vh - {{keyboardHeight}}px);" catchtap="stopPropagation">
-      <view class="modal-head">
-        <text>调整实际完成数量</text>
-        <view class="close" bindtap="closeActualQtyModal">×</view>
-      </view>
-      <scroll-view scroll-y class="modal-scroll">
-        <view class="field">
-          <text class="label">额定总数（参考）</text>
-          <view class="readonly">{{order.totalQuantity}} 件</view>
-        </view>
-        <view class="field">
-          <text class="label">实际总数 <text class="required">*</text></text>
-          <input class="input" type="digit" placeholder="请输入实际完成总数" value="{{actualQtyForm.total}}" cursor-spacing="24" bindinput="inputActualTotal"/>
-        </view>
+<!-- 首次加载中（既无数据也无错误）：骨架提示，避免请求期间整页白屏 -->
+<view wx:if="{{!order && !loadError}}" class="page">
+  <view class="empty-state">
+    <view class="empty-state-icon">⏳</view>
+    <view class="empty-state-title">加载中…</view>
+    <view class="empty-state-desc">正在获取生产单数据</view>
+  </view>
+</view>
 
-        <!-- 按颜色/码数调整 -->
-        <block wx:for="{{itemRows}}" wx:key="color" wx:for-item="row">
-          <view class="actual-color-section">
-            <view class="actual-color-title">{{row.garment}} · {{row.color}}</view>
-            <view wx:if="{{actualQtyForm.colorData[row.color] && actualQtyForm.colorData[row.color].hasSizes}}">
-              <view class="actual-size-grid">
-                <view class="actual-size-item" wx:for="{{actualQtyForm.colorData[row.color].sizeList}}" wx:key="*this" wx:for-item="sz">
-                  <text class="actual-size-label">{{sz}}</text>
-                  <input class="actual-size-input" type="digit" value="{{actualQtyForm.colorData[row.color].sizes[sz]}}" data-color="{{row.color}}" data-size="{{sz}}" cursor-spacing="24" bindinput="inputActualSize"/>
-                </view>
-              </view>
-              <view class="field">
-                <text class="label">该颜色实际总数</text>
-                <input class="input" type="digit" value="{{actualQtyForm.colorData[row.color].total}}" data-color="{{row.color}}" cursor-spacing="24" bindinput="inputActualColorTotal"/>
-              </view>
-            </view>
-            <view wx:else>
-              <view class="field">
-                <text class="label">该颜色实际数量</text>
-                <input class="input" type="digit" value="{{actualQtyForm.colorData[row.color].total}}" data-color="{{row.color}}" cursor-spacing="24" bindinput="inputActualColorTotal"/>
-              </view>
-            </view>
-          </view>
-        </block>
-      </scroll-view>
-      <view class="hint-tip">实际数量允许超过额定数量；码数修改后自动计算该颜色总数</view>
-      <button class="primary-btn modal-save" hover-class="btn-hover" bindtap="saveActualQty">确认保存</button>
-    </view>
+<!-- 加载失败：给出重试入口，避免点掉错误弹窗后整页白屏 -->
+<view wx:if="{{!order && loadError}}" class="page">
+  <view class="empty-state">
+    <view class="empty-state-icon">⚠️</view>
+    <view class="empty-state-title">生产单加载失败</view>
+    <view class="empty-state-desc">可能是网络问题或数据库权限不足，请重试</view>
+    <button class="primary-btn" hover-class="btn-hover" bindtap="retryLoad">重新加载</button>
   </view>
 </view>

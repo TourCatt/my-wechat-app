@@ -32,7 +32,6 @@ Component({
     active: { type: Boolean, value: false }
   },
   data: {
-    allOrders: [],
     contentReady: false,  // 骨架屏懒加载：首次激活时延迟渲染真实内容
 
     // 月份：格式 'YYYY-MM'，与汇总报表保持一致
@@ -70,6 +69,9 @@ Component({
       const d = new Date();
       const month = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
       this.setData({ activeMonth: month, todayMonth: month });
+    },
+    detached() {
+      if (this._searchTimer) clearTimeout(this._searchTimer);
     }
   },
   observers: {
@@ -93,16 +95,20 @@ Component({
         }, 200);
       }
     },
-    // 下拉刷新入口（宿主页面回调）
-    refresh() {
+    // 下拉刷新入口（宿主页面回调）。与 onActivate 共用节流：
+    // 冷启动时 observer 触发的加载与宿主 onShow 的刷新只执行一次，避免双倍请求
+    refresh(force = false) {
+      const now = Date.now();
+      if (!force && now - (this._lastLoad || 0) < 800) return Promise.resolve();
+      this._lastLoad = now;
       this.refreshQuote();
-      return this.load();
+      return this.load(force);
     },
 
     // 下拉刷新（scroll-view refresher）
     async onPullRefresh() {
       this.setData({ refreshing: true });
-      await this.refresh();
+      await this.refresh(true);
       this.setData({ refreshing: false });
     },
 
@@ -143,31 +149,46 @@ Component({
       this.setData({ grouped });
     },
 
-    async load() {
+    async load(force = false) {
+      // 命中新鲜缓存（启动预取 / 上次加载回写）直接渲染，不发网络请求，
+      // 消除切回本 Tab 时的等待
+      const cached = dbUtils.getMemCache('tab_home');
+      if (!force && cached) {
+        this._applyHomeData(cached.orders, cached.companies);
+        return;
+      }
       try {
         const db = app.globalData.db || wx.cloud.database();
         const [ordersRes, companiesRes] = await Promise.all([
-          dbUtils.getAll(db.collection('production_orders').orderBy('createDate', 'desc')),
-          dbUtils.getAll(db.collection('companies'))
+          dbUtils.getAll(() => db.collection('production_orders').orderBy('createDate', 'desc')),
+          dbUtils.getAll(() => db.collection('companies'))
         ]);
-
-        const map = Object.fromEntries(companiesRes.data.map(x => [x._id, x.name]));
-        const allOrders = ordersRes.data.map(x => {
-          const d = new Date(x.createDate);
-          return {
-            ...x,
-            companyName: map[x.companyId] || '未知公司',
-            companyShort: (map[x.companyId] || '未').slice(0, 1),
-            dateText: dbUtils.formatDate(x.createDate),
-            monthKey: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
-          };
-        });
-
-        this.setData({ allOrders });
-        this._refreshGrouped();
+        dbUtils.setMemCache('tab_home', { orders: ordersRes.data || [], companies: companiesRes.data || [] });
+        this._applyHomeData(ordersRes.data, companiesRes.data);
       } catch (e) {
         wx.showToast({ title: '加载失败', icon: 'none' });
       }
+    },
+
+    // 将原始订单/公司数据映射为渲染结构（网络结果与缓存共用）
+    _applyHomeData(orders, companies) {
+      const map = Object.fromEntries((companies || []).map(x => [x._id, x.name]));
+      const allOrders = (orders || []).map(x => {
+        const d = new Date(x.createDate);
+        const valid = !Number.isNaN(d.getTime());
+        return {
+          ...x,
+          companyName: map[x.companyId] || '未知公司',
+          companyShort: (map[x.companyId] || '未').slice(0, 1),
+          dateText: dbUtils.formatDate(x.createDate),
+          // createDate 缺失/非法时置空（否则生成 "NaN-NaN"，该单从月份视图中静默消失）
+          monthKey: valid ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` : ''
+        };
+      });
+      // 全量订单只存实例字段不进 data：WXML 只渲染聚合后的 grouped，
+      // 避免同一批订单以 allOrders + grouped 双份形式重复序列化传输
+      this._allOrders = allOrders;
+      this._refreshGrouped();
     },
 
     // ── 搜索面板 ──
@@ -196,7 +217,8 @@ Component({
 
     // 搜索筛选基础数据（关键词 + 状态 + 当月/全局）
     _searchBase() {
-      const { allOrders, activeMonth, searchKeyword, searchStatus, searchScope, searchOpen } = this.data;
+      const { activeMonth, searchKeyword, searchStatus, searchScope, searchOpen } = this.data;
+      const allOrders = this._allOrders || [];
       const active = searchOpen && (String(searchKeyword || '').trim() || searchStatus !== 'all' || searchScope === 'all');
       let list = allOrders;
       if (searchScope !== 'all') {

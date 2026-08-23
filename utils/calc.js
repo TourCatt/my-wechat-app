@@ -12,11 +12,11 @@ function accMul(arg1, arg2) {
   return (int1 * int2) / Math.pow(10, m + n);
 }
 
-// 精确加法
+// 精确加法（非有限输入与 accMul 一致返回 0，避免 NaN 向下游扩散）
 function accAdd(arg1, arg2) {
   const a = Number(arg1 || 0);
   const b = Number(arg2 || 0);
-  if (!Number.isFinite(a) || !Number.isFinite(b)) return Number(arg1 || 0) + Number(arg2 || 0);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
   const m = Math.pow(10, Math.max(
     (a.toString().split('.')[1] || '').length,
     (b.toString().split('.')[1] || '').length

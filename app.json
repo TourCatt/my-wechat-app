@@ -10,7 +10,7 @@
   ],
   "window": {
     "navigationBarTitleText": "生产管理",
-    "navigationBarBackgroundColor": "#E8833A",
+    "navigationBarBackgroundColor": "#D06E28",
     "navigationBarTextStyle": "white",
     "backgroundColor": "#FDF8F3",
     "backgroundTextStyle": "light"
@@ -29,10 +29,5 @@
   },
   "style": "v2",
   "sitemapLocation": "sitemap.json",
-  "preloadRule": {
-    "pages/home0/home0": {
-      "network": "all",
-      "packages": ["pages/home1/home1", "pages/home2/home2"]
-    }
-  }
+  "lazyCodeLoading": "requiredComponents"
 }

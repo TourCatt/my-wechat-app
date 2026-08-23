@@ -1,0 +1,161 @@
+<view class="page">
+
+  <!-- ===== Hero 区域：标题左 + 月份选择器右 ===== -->
+  <view class="index-head">
+    <view class="head-left">
+      <view class="eyebrow">FACTORY WORKSPACE</view>
+      <view class="head-title">生产管理</view>
+      <view class="quote-row" bindtap="nextQuote">
+        <text class="quote-mark">"</text>
+        <text class="subtitle">{{dailyQuote}}</text>
+        <text class="quote-refresh">↻</text>
+      </view>
+    </view>
+    <!-- 与汇总报表完全相同的月份选择器 -->
+    <picker mode="date" fields="month" value="{{activeMonth}}" bindchange="pickMonth">
+      <view class="month-picker press-scale">
+        <text class="picker-icon">📅</text>
+        <text class="month-text">{{activeMonth}}</text>
+        <text class="picker-arrow">▾</text>
+      </view>
+    </picker>
+  </view>
+
+  <!-- ===== 统计概览（可点击筛选） ===== -->
+  <view class="summary">
+    <view class="stats-item press-scale" data-filter="all" bindtap="openOrderList">
+      <text class="summary-number">{{stats.total}}</text>
+      <text class="summary-label">全部生产单</text>
+    </view>
+    <view class="stats-item press-scale" data-filter="inProgress" bindtap="openOrderList">
+      <text class="summary-number orange">{{stats.running}}</text>
+      <text class="summary-label">进行中</text>
+    </view>
+    <view class="stats-item press-scale" data-filter="completed" bindtap="openOrderList">
+      <text class="summary-number green">{{stats.done}}</text>
+      <text class="summary-label">已完成</text>
+    </view>
+  </view>
+
+  <!-- ===== 公司快筛（仅当前月有多公司时显示） ===== -->
+  <scroll-view class="company-filter-bar" scroll-x enable-flex wx:if="{{companyFilter.length > 2}}">
+    <view
+      wx:for="{{companyFilter}}"
+      wx:key="id"
+      class="company-chip {{item.id === activeCompany ? 'company-chip-active' : ''}} press-scale"
+      data-id="{{item.id}}"
+      bindtap="selectCompany"
+    >{{item.name}}</view>
+  </scroll-view>
+
+  <!-- ===== 生产单标题栏 ===== -->
+  <view class="toolbar">
+    <view>
+      <text class="section-title">生产单</text>
+      <text class="muted small"> · {{grouped.length}} 家公司</text>
+    </view>
+    <button class="primary-btn add press-scale" bindtap="createOrder">＋ 新建</button>
+  </view>
+
+  <!-- ===== 按公司聚合折叠列表 ===== -->
+  <view wx:if="{{grouped.length}}">
+    <view
+      class="group-card card-item {{grp.open ? 'group-card-open' : ''}}"
+      wx:for="{{grouped}}"
+      wx:key="companyId"
+      wx:for-item="grp"
+      style="animation-delay: {{index * 0.08}}s;"
+    >
+      <!-- 公司大卡片头部（点击折叠/展开） -->
+      <view class="group-head press-scale" data-index="{{index}}" bindtap="toggleGroup">
+        <view class="group-avatar">
+          <text class="group-avatar-text">{{grp.avatarText}}</text>
+        </view>
+        <view class="group-info">
+          <view class="group-name-row">
+            <text class="group-name">{{grp.companyName}}</text>
+            <text class="group-tag">{{grp.styleCount}} 个款</text>
+          </view>
+          <view class="group-sub">
+            <text class="group-sub-item">合计 <text class="group-qty">{{grp.totalQty}}</text> 件</text>
+            <text class="group-sub-dot">·</text>
+            <text class="group-sub-item running-text">进行 {{grp.runningCount}}</text>
+            <text class="group-sub-dot">·</text>
+            <text class="group-sub-item done-text">完成 {{grp.doneCount}}</text>
+          </view>
+        </view>
+        <view class="group-chevron-wrap">
+          <text class="group-chevron {{grp.open ? 'rotate' : ''}}">▼</text>
+        </view>
+      </view>
+
+      <!-- 展开后每张生产单 -->
+      <view wx:if="{{grp.open}}" class="group-body">
+        <view
+          wx:for="{{grp.orders}}"
+          wx:key="_id"
+          wx:for-item="order"
+          class="sub-order-card anim-pop-item hoverable"
+          hover-class="item-hover"
+          hover-stay-time="120"
+          style="animation-delay: {{index * 0.05}}s;"
+          data-id="{{order._id}}"
+          bindtap="openOrder"
+        >
+          <view class="sub-order-top">
+            <view class="sub-style">{{order.styleNumber}}</view>
+            <text class="sub-status {{order.status === '已完成' ? 'done' : ''}}">{{order.status}}</text>
+          </view>
+          <view class="sub-order-bottom">
+            <text class="sub-info">总件数 <text class="sub-qty">{{order.totalQuantity}}</text> 件</text>
+            <text class="sub-date">{{order.dateText}}</text>
+            <text class="sub-arrow">详情 ›</text>
+          </view>
+        </view>
+      </view>
+    </view>
+  </view>
+
+  <!-- ===== 空状态 ===== -->
+  <view wx:else class="empty-state">
+    <view class="empty-state-icon">📦</view>
+    <view class="empty-state-title">{{activeMonth}} 暂无生产单</view>
+    <view class="empty-state-desc">可点击右上角月份切换，或新建一张生产单开始登记</view>
+    <button class="empty-state-btn" bindtap="createOrder">＋ 新建生产单</button>
+  </view>
+
+  <!-- ===== 统计点击 → 生产单筛选列表弹窗 ===== -->
+  <view wx:if="{{showOrderListModal}}" class="olm-mask" catchtouchmove="preventMove">
+    <view class="olm-card anim-modal-in">
+      <view class="olm-head">
+        <text class="olm-title">{{orderListTitle}}</text>
+        <text class="olm-count">{{filteredOrderList.length}} 条</text>
+        <text class="olm-close" bindtap="closeOrderListModal">✕</text>
+      </view>
+      <scroll-view class="olm-body" scroll-y wx:if="{{filteredOrderList.length}}">
+        <view
+          wx:for="{{filteredOrderList}}"
+          wx:key="_id"
+          class="olm-item press-scale"
+          data-id="{{item._id}}"
+          bindtap="openOrder"
+        >
+          <view class="olm-item-left">
+            <text class="olm-company">{{item.companyName}}</text>
+            <text class="olm-style">{{item.styleNumber}}</text>
+          </view>
+          <view class="olm-item-right">
+            <text class="olm-qty">{{item.totalQuantity}}件</text>
+            <text class="olm-status {{item.status === '已完成' ? 'done' : ''}}">{{item.status}}</text>
+          </view>
+          <text class="olm-arrow">›</text>
+        </view>
+      </scroll-view>
+      <view wx:else class="olm-empty">
+        <text class="olm-empty-icon">📭</text>
+        <text class="olm-empty-text">暂无符合条件的生产单</text>
+      </view>
+    </view>
+  </view>
+
+</view>

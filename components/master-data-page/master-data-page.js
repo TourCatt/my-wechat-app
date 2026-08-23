@@ -38,17 +38,21 @@ Component({
       const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       this.setData({ searchMonth: month, today, todayMonth: month });
       // 监听键盘高度变化，弹窗输入框防遮挡
+      // 注意：wx.onKeyboardHeightChange 无返回值，必须保存回调引用用 off 接口注销
       if (wx.onKeyboardHeightChange) {
-        this._keyboardListener = wx.onKeyboardHeightChange(res => {
+        this._kbCallback = res => {
           this.setData({ keyboardHeight: res.height || 0 });
-        });
+        };
+        wx.onKeyboardHeightChange(this._kbCallback);
       }
     },
     detached() {
-      // 取消键盘监听
-      if (this._keyboardListener && this._keyboardListener.stop) {
-        this._keyboardListener.stop();
+      // 取消键盘监听与搜索防抖定时器
+      if (this._kbCallback && wx.offKeyboardHeightChange) {
+        wx.offKeyboardHeightChange(this._kbCallback);
+        this._kbCallback = null;
       }
+      if (this._searchTimer) clearTimeout(this._searchTimer);
     }
   },
 
@@ -60,19 +64,21 @@ Component({
   },
 
   methods: {
-    // 进入本页：处理跳转请求 + 测量指示条 + 加载数据（带节流，避免初始时与宿主 onShow 重复加载）
+    // 进入本页：处理跳转请求 + 加载数据（带节流，避免初始时与宿主 onShow 重复加载）
     onActivate() {
       const now = Date.now();
       if (now - (this._lastLoad || 0) < 800) return;
       this._lastLoad = now;
       this._handleStorageRequest();
-      this.measureTabs();
       this.loadAll();
-      // 骨架屏懒加载：首次激活时延迟 200ms 渲染真实内容，先显示骨架屏避免卡顿
+      // 骨架屏懒加载：首次激活时延迟 200ms 渲染真实内容，渲染完成后再测量 Tab 指示条
+      // （不能在骨架屏阶段测量：此时 .tabs 节点不存在，测量必失败）
       if (!this.data.contentReady) {
         setTimeout(() => {
-          this.setData({ contentReady: true });
+          this.setData({ contentReady: true }, () => this.measureTabs());
         }, 200);
+      } else {
+        this.measureTabs();
       }
     },
 
@@ -85,16 +91,19 @@ Component({
       this.setData({ currentTab: Number(request.tab) || 0 }, () => this._applySearch());
     },
 
-    // 下拉刷新 / 宿主页面刷新入口
-    refresh() {
+    // 下拉刷新 / 宿主页面刷新入口（与 onActivate 共用节流，冷启动 observer 加载与宿主 onShow 刷新只执行一次）
+    refresh(force = false) {
+      const now = Date.now();
+      if (!force && now - (this._lastLoad || 0) < 800) return Promise.resolve();
+      this._lastLoad = now;
       this._handleStorageRequest();
-      return this.loadAll();
+      return this.loadAll(force);
     },
 
     // 下拉刷新（scroll-view refresher）
     async onPullRefresh() {
       this.setData({ refreshing: true });
-      await this.refresh();
+      await this.refresh(true);
       this.setData({ refreshing: false });
     },
 
@@ -108,7 +117,8 @@ Component({
       query.exec(res => {
         const tabsRect = res && res[0];
         const textRects = (res && res[1]) || [];
-        if (!tabsRect || !textRects.length) return;
+        // 节点尚未渲染时重置标志，允许下次进入时重测，否则指示条将永远不出现
+        if (!tabsRect || !textRects.length) { this._tabsMeasured = false; return; }
         this.tabMetrics = textRects.map(r => ({ left: r.left - tabsRect.left, width: r.width }));
         this._moveIndicator(this.data.currentTab, true);
       });
@@ -121,27 +131,43 @@ Component({
       this.setData(patch);
     },
 
-    async loadAll() {
+    async loadAll(force = false) {
+      // 命中新鲜缓存（启动预取 / 上次加载回写）直接渲染，0 网络请求
+      const cached = dbUtils.getMemCache('tab_master');
+      if (!force && cached) {
+        this._applyMasterData(cached.companies, cached.workers, cached.templates);
+        return;
+      }
       try {
         const db = app.globalData.db || wx.cloud.database();
         const [companies, workers, templates] = await Promise.all([
-          dbUtils.getAll(db.collection('companies').orderBy('name', 'asc')),
-          dbUtils.getAll(db.collection('workers').orderBy('name', 'asc')),
-          dbUtils.getAll(db.collection('template_library').orderBy('templateName', 'asc'))
+          dbUtils.getAll(() => db.collection('companies').orderBy('name', 'asc')),
+          dbUtils.getAll(() => db.collection('workers').orderBy('name', 'asc')),
+          dbUtils.getAll(() => db.collection('template_library').orderBy('templateName', 'asc'))
         ]);
-        const monthOf = (date) => {
-          const d = new Date(date);
-          return Number.isNaN(d.getTime()) ? '' : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-        };
-        this.setData({
-          companies: (companies.data || []).map(x => ({ ...x, searchText: x.name, monthKey: monthOf(x.createdAt) })),
-          workers: (workers.data || []).map(x => ({ ...x, hireDateText: dbUtils.formatDate(x.hireDate), searchText: x.name, monthKey: monthOf(x.hireDate) })),
-          templates: (templates.data || []).map(x => ({ ...x, searchText: x.templateName, monthKey: monthOf(x.createdAt) }))
-        }, () => {
-          this._applySearch();
-          if (this._pendingCreate) { this._pendingCreate = false; this.openCreate(); }
+        dbUtils.setMemCache('tab_master', {
+          companies: companies.data || [],
+          workers: workers.data || [],
+          templates: templates.data || []
         });
+        this._applyMasterData(companies.data, workers.data, templates.data);
       } catch (e) { wx.showToast({ title: '基础资料加载失败', icon: 'none' }); }
+    },
+
+    // 将原始三张主数据表映射为渲染结构（网络结果与缓存共用）
+    _applyMasterData(companies, workers, templates) {
+      const monthOf = (date) => {
+        const d = new Date(date);
+        return Number.isNaN(d.getTime()) ? '' : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      };
+      this.setData({
+        companies: (companies || []).map(x => ({ ...x, searchText: x.name, monthKey: monthOf(x.createdAt) })),
+        workers: (workers || []).map(x => ({ ...x, hireDateText: dbUtils.formatDate(x.hireDate), searchText: x.name, monthKey: monthOf(x.hireDate) })),
+        templates: (templates || []).map(x => ({ ...x, searchText: x.templateName, monthKey: monthOf(x.createdAt) }))
+      }, () => {
+        this._applySearch();
+        if (this._pendingCreate) { this._pendingCreate = false; this.openCreate(); }
+      });
     },
 
     // 顶部子 Tab 点击
@@ -220,6 +246,8 @@ Component({
       }, 220);
     },
     inputForm(e) { this.setData({ [`form.${e.currentTarget.dataset.key}`]: e.detail.value }); },
+    // 阻止事件冒泡（弹窗内容区使用，避免点击输入框时冒泡到遮罩触发关闭）
+    stopPropagation() {},
     pickHireDate(e) { this.setData({ 'form.hireDate': e.detail.value }); },
     addProcess() {
       const name = (this.data.form.processDraft || '').trim();
@@ -238,7 +266,9 @@ Component({
       if (!id) return;
       const lists = [this.data.companies, this.data.workers, this.data.templates];
       const item = lists[this.data.currentTab].find(x => x._id === id);
-      const name = item ? (item.name || item.templateName) : '';
+      // 列表刚被刷新时 dataset.id 可能已过期，找不到记录就不发起删除（避免误删与"删除「」"弹窗）
+      if (!item) return;
+      const name = item.name || item.templateName || '';
       const actions = ['deleteCompany', 'deleteWorker', 'deleteTemplate'];
       const action = actions[this.data.currentTab];
       wx.showModal({
@@ -254,16 +284,18 @@ Component({
             const res = await wx.cloud.callFunction({ name: 'masterDataService', data: { action, id } });
             const result = res.result || {};
             if (result.success === false) {
+              wx.hideLoading();
               wx.showModal({ title: '无法删除', content: result.message || '该记录还有关联数据，无法删除', showCancel: false });
               return;
             }
+            // 先关 loading 再弹 toast：两者共用原生实例，hideLoading 会把 toast 一起关掉
+            wx.hideLoading();
             wx.showToast({ title: '删除成功' });
-            await this.loadAll();
+            await this.loadAll(true);
           } catch (err) {
+            wx.hideLoading();
             console.error('[master-data] 删除失败', err);
             wx.showToast({ title: '删除失败，请重试', icon: 'none' });
-          } finally {
-            wx.hideLoading();
           }
         }
       });
@@ -295,8 +327,11 @@ Component({
         collection = 'template_library'; data = { templateName: f.templateName.trim(), processes };
       }
       const isEdit = !!this.data.editingId;
+      // 防重复提交：showLoading 默认不挡点击，双击会创建两条同名记录
+      if (this._saving) return;
+      this._saving = true;
       try {
-        wx.showLoading({ title: '保存中' });
+        wx.showLoading({ title: '保存中', mask: true });
         if (isEdit) {
           await dbUtils.updateWithVersion(collection, this.data.editingId, this.editingVersion || 0, data);
         } else {
@@ -304,13 +339,19 @@ Component({
         }
         this.setData({ showEditor: false, editorClosing: false, editingId: '' });
         this.editingVersion = 0;
+        wx.hideLoading();
         wx.showToast({ title: isEdit ? '修改成功' : '创建成功' });
-        await this.loadAll();
+        await this.loadAll(true);
       } catch (e) {
+        wx.hideLoading();
         console.error('[master-data] 保存失败', e);
-        const msg = String(e?.errMsg || e?.message || '未知错误');
-        wx.showModal({ title: '保存失败', content: msg.slice(0, 300), showCancel: false });
-      } finally { wx.hideLoading(); }
+        if (dbUtils.isConflict(e)) {
+          wx.showModal({ title: '保存冲突', content: '该记录刚刚被其他管理员修改过。为避免覆盖，请关闭弹窗后重新打开编辑。', showCancel: false });
+        } else {
+          const msg = String(e?.errMsg || e?.message || '未知错误');
+          wx.showModal({ title: '保存失败', content: msg.slice(0, 300), showCancel: false });
+        }
+      } finally { this._saving = false; }
     }
   }
 });

@@ -1,8 +1,14 @@
 const cloud = require('wx-server-sdk');
-const ExcelJS = require('exceljs');
-
 cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV });
 const db = cloud.database();
+
+// exceljs 体积大（MB 级），只在导出 Excel 时才加载；
+// 顶部直接 require 会拖慢云函数冷启动，导致"首次打开报表 Tab 必卡"。
+let _ExcelJS = null;
+function getExcelJS() {
+  if (!_ExcelJS) _ExcelJS = require('exceljs');
+  return _ExcelJS;
+}
 
 // ====== 精确金额计算（避免浮点精度丢失，如 81 × 2.3 = 186.3 而非 186.29999999999998）======
 function accMul(a, b) {
@@ -21,8 +27,24 @@ function accAdd(a, b) {
 // 保留两位小数的金额（去浮点尾差）
 function money(n) { return Math.round(Number(n || 0) * 100) / 100; }
 
+// 管理员白名单：为空时不拦截（避免未配置时锁死业务）。
+// 上线后请在云开发控制台查询各管理员的 openid 填入，即可拒绝非管理员操作工资/对账数据。
+const ADMIN_OPENIDS = [];
+
+function isAdmin() {
+  if (!ADMIN_OPENIDS.length) return true;
+  const { OPENID } = cloud.getWXContext();
+  return ADMIN_OPENIDS.includes(OPENID);
+}
+
 exports.main = async (event) => {
-  const month = event.month || new Date().toISOString().slice(0, 7);
+  if (!isAdmin()) return { success: false, code: 'FORBIDDEN', message: '无权限操作' };
+
+  // 预热探活：客户端启动时调用一次，让云函数容器提前完成冷启动，不执行任何查询
+  if (event.action === 'ping') return { success: true };
+
+  // 默认月份按东八区计算：toISOString 是 UTC，每月 1 日 0:00-7:59（北京时间）会取到上月
+  const month = event.month || new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 7);
 
   // 1. 保存备注 (工人备注/公司对账备注)
   if (event.action === 'saveNote') {
@@ -128,10 +150,23 @@ exports.main = async (event) => {
   if (event.action === 'deleteOrder') {
     const { orderId } = event;
     if (!orderId) throw new Error('缺少 orderId');
+    // 先取订单信息：删除后需同步清理该款式的对账备注，
+    // 否则同公司日后重建同款号时旧备注会“复活”
+    let orderInfo = null;
+    try {
+      const snap = await db.collection('production_orders').doc(orderId).get();
+      orderInfo = snap && snap.data;
+    } catch (e) { /* 订单可能已被并发删除，继续执行主流程 */ }
     await db.collection('production_orders').doc(orderId).remove();
     await db.collection('work_details').where({ orderId }).update({
       data: { isRevoked: true }
     });
+    if (orderInfo) {
+      const styleKey = `${orderInfo.companyId || ''}__${orderInfo.styleNumber || ''}`;
+      try {
+        await db.collection('monthly_notes').where({ targetId: styleKey }).remove();
+      } catch (e) { console.warn('清理款式备注失败:', e && (e.message || e.errMsg)); }
+    }
     return { success: true };
   }
 
@@ -166,9 +201,11 @@ exports.main = async (event) => {
 };
 
 async function buildSummary(month) {
-  const [orders, details, workers, companies, notes] = await Promise.all([
-    safeGetAll(() => db.collection('production_orders').where({ month })),
-    safeGetAll(() => db.collection('work_details')),
+  // 先取本月订单，再按订单 id 反查工票：避免每次汇总全表扫描 work_details
+  // （随历史数据线性增长，是报表首次加载慢的主因之一）
+  const orders = await safeGetAll(() => db.collection('production_orders').where({ month }));
+  const [details, workers, companies, notes] = await Promise.all([
+    detailsForOrders(orders),
     safeGetAll(() => db.collection('workers')),
     safeGetAll(() => db.collection('companies')),
     safeGetAll(() => db.collection('monthly_notes').where({ month }))
@@ -176,14 +213,22 @@ async function buildSummary(month) {
   return doAggregation(orders, details, workers, companies, notes, month);
 }
 
+// 按订单 id 列表拉取工票（_.in 过滤），订单为空时直接返回空数组
+async function detailsForOrders(orders) {
+  const ids = (orders || []).map(o => o && o._id).filter(Boolean);
+  if (!ids.length) return [];
+  const _ = db.command;
+  return safeGetAll(() => db.collection('work_details').where({ orderId: _.in(ids) }));
+}
+
 // 自定义时间范围汇总：按起止日期所在月份筛选生产单
 async function buildRangeSummary(startDate, endDate) {
   const startMonth = String(startDate).slice(0, 7);
   const endMonth = String(endDate).slice(0, 7);
   const _ = db.command;
-  const [orders, details, workers, companies, notes] = await Promise.all([
-    safeGetAll(() => db.collection('production_orders').where({ month: _.gte(startMonth).and(_.lte(endMonth)) })),
-    safeGetAll(() => db.collection('work_details')),
+  const orders = await safeGetAll(() => db.collection('production_orders').where({ month: _.gte(startMonth).and(_.lte(endMonth)) }));
+  const [details, workers, companies, notes] = await Promise.all([
+    detailsForOrders(orders),
     safeGetAll(() => db.collection('workers')),
     safeGetAll(() => db.collection('companies')),
     safeGetAll(() => db.collection('monthly_notes').where({ month: _.gte(startMonth).and(_.lte(endMonth)) }))
@@ -269,27 +314,13 @@ function doAggregation(orders, details, workers, companies, notes, label) {
       matching.forEach(x => {
         processTotals[x.processName] = (processTotals[x.processName] || 0) + Number(x.completedQuantity || 0);
       });
-      // 优先使用订单的实际完成数量
-      let completedQuantity;
-      if (order.actualCompletedQuantity != null) {
-        if (order.actualColorData && order.actualColorData[item.color] && order.actualColorData[item.color].total != null) {
-          // 有分颜色的实际数量，直接取
-          completedQuantity = Number(order.actualColorData[item.color].total) || 0;
-        } else {
-          // 没有分颜色，按额定数量比例分配实际总数
-          const totalRated = itemRows.reduce((s, it) => s + (Number(it.quantity) || 0), 0);
-          const itemRated = Number(item.quantity) || 0;
-          completedQuantity = totalRated > 0 ? Math.round(Number(order.actualCompletedQuantity) * itemRated / totalRated) : 0;
-        }
-      } else {
-        // 没有设置实际完成数量，使用原来的逻辑
-        completedQuantity = Object.keys(processTotals).length ? Math.max(...Object.values(processTotals)) : 0;
-        if (order.status === '已完成') {
-          completedQuantity = Math.max(completedQuantity, Number(item.quantity || 0));
-        }
+      let completedQuantity = Object.keys(processTotals).length ? Math.max(...Object.values(processTotals)) : 0;
+      if (order.status === '已完成') {
+        completedQuantity = Math.max(completedQuantity, Number(item.quantity || 0));
       }
       const amount = money(accMul(completedQuantity, Number(order.companyUnitPrice || 0)));
       styleItemDetails.push({
+        key: `${item.garment}_${item.color || '—'}`, // 前端 wx:key 用（同款下 类型+颜色 唯一）
         garment: item.garment,
         color: item.color || '—',
         orderQuantity: item.quantity,
@@ -330,6 +361,7 @@ function doAggregation(orders, details, workers, companies, notes, label) {
 
 async function exportWorkbook(summary, options = {}) {
   const { titlePrefix = '本月', label = summary.month, filename = `${summary.month}-工资与对账.xlsx` } = options;
+  const ExcelJS = getExcelJS();
   const workbook = new ExcelJS.Workbook();
   workbook.creator = '生产管理小程序';
   workbook.created = new Date();
@@ -409,6 +441,7 @@ async function exportRangeWorkbook(summary, startDate, endDate) {
 async function exportWorkerWorkbook(summary, workerId, workerName) {
   const worker = (summary.workerSummary || []).find(x => (workerId && x.workerId === workerId) || (workerName && x.workerName === workerName));
   if (!worker) throw new Error('未找到该工人的工资明细');
+  const ExcelJS = getExcelJS();
   const workbook = new ExcelJS.Workbook();
   workbook.creator = '生产管理小程序';
   workbook.created = new Date();
@@ -450,19 +483,21 @@ async function exportCompanyWorkbook(summary, companyId, companyName) {
   const comp = (summary.companyStatements || []).find(x => (companyId && x.companyId === companyId) || (companyName && x.companyName === companyName));
   if (!comp) throw new Error('未找到该公司对账数据');
 
-  // 查询该公司当月的杂项费用
+  // 查询该公司当月的杂项费用：优先按 companyId 关联，兼容迁移前仅存公司名称的存量数据
   let miscFees = [];
   try {
-    const miscRes = await db.collection('misc_fees').where({
-      company: comp.companyName,
-      month: summary.month
-    }).get();
+    const _ = db.command;
+    const miscRes = await db.collection('misc_fees').where(_.or([
+      { companyId: comp.companyId, month: summary.month },
+      { company: comp.companyName, month: summary.month }
+    ])).get();
     miscFees = miscRes.data || [];
   } catch (e) {
     console.warn('查询杂项费用失败', e);
   }
   const miscTotal = miscFees.reduce((sum, f) => sum + Number(f.totalAmount || 0), 0);
 
+  const ExcelJS = getExcelJS();
   const workbook = new ExcelJS.Workbook();
   workbook.creator = '生产管理小程序';
   workbook.created = new Date();
@@ -601,8 +636,12 @@ async function safeGetAll(queryGetter) {
       skip += 1000;
     }
   } catch (error) {
-    console.warn('safeGetAll query caught error (graceful fallback):', error?.message || error);
-    return [];
+    const msg = String(error?.message || error?.errMsg || '');
+    // 集合尚未创建（首次使用）＝确实无数据，静默返回空
+    if (msg.includes('not exist') || error?.errCode === -502005) return [];
+    // 权限/超时等真实故障必须上抛，让前端弹错误提示，而不是把故障伪装成“本月无数据”
+    console.error('safeGetAll 查询失败（上抛调用方）:', msg);
+    throw error;
   }
 }
 

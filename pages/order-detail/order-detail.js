@@ -5,6 +5,7 @@ const { formatMoney } = require('../../utils/calc');
 Page({
   data: {
     order: null, processes: [], companyName: '未填写公司', loadNotice: '', itemRows: [], itemTotal: 0,
+    loadError: false,  // 加载失败时展示重试入口，避免整页白屏
     workDetailsByColor: {},  // 按颜色分组的工票记录，用于删除前检查
     // 尺码编辑弹窗
     showSizeEditModal: false,
@@ -12,9 +13,6 @@ Page({
     editingItemIndex: -1,
     editingSizeKey: '',
     sizeEditValue: '',
-    // 实际数量调整弹窗
-    showActualQtyModal: false,
-    actualQtyForm: { total: '', colorData: {} },
     // 键盘高度（用于弹窗输入框防遮挡）
     keyboardHeight: 0
   },
@@ -22,10 +20,12 @@ Page({
     this.id = options.id;
     this.load();
     // 监听键盘高度变化，弹窗输入框防遮挡
+    // 注意：wx.onKeyboardHeightChange 无返回值，必须保存回调引用用 off 接口注销
     if (wx.onKeyboardHeightChange) {
-      this._keyboardListener = wx.onKeyboardHeightChange(res => {
+      this._kbCallback = res => {
         this.setData({ keyboardHeight: res.height || 0 });
-      });
+      };
+      wx.onKeyboardHeightChange(this._kbCallback);
     }
   },
   onShow() {
@@ -35,26 +35,30 @@ Page({
   },
   onUnload() {
     // 取消键盘监听
-    if (this._keyboardListener && this._keyboardListener.stop) {
-      this._keyboardListener.stop();
+    if (this._kbCallback && wx.offKeyboardHeightChange) {
+      wx.offKeyboardHeightChange(this._kbCallback);
+      this._kbCallback = null;
     }
   },
   onPullDownRefresh() {
     this.load().finally(() => wx.stopPullDownRefresh());
+  },
+  retryLoad() {
+    this.setData({ loadError: false });
+    this.load();
   },
   async load() {
     try {
       const db = app.globalData.db || wx.cloud.database();
       dbUtils.clearCache(`order_${this.id}`);
       dbUtils.clearCache(`details_${this.id}`);
-      const [orderResult, companiesResult, detailsResult] = await Promise.all([
+      const [orderResult, { companies }, detailsResult] = await Promise.all([
         db.collection('production_orders').doc(this.id).get(),
-        dbUtils.safeGet(() => dbUtils.getAll(db.collection('companies'))),
-        dbUtils.safeGet(() => dbUtils.getAll(db.collection('work_details').where({ orderId: this.id, isRevoked: false })))
+        dbUtils.getMasterData(),
+        dbUtils.safeGet(() => dbUtils.getAll(() => db.collection('work_details').where({ orderId: this.id, isRevoked: false })))
       ]);
 
       const order = orderResult?.data || orderResult;
-      const companies = companiesResult?.data || companiesResult || [];
       const details = detailsResult?.data || detailsResult || [];
 
       const totals = {}, sizeBreakdowns = {}, workDetailsByColor = {};
@@ -78,26 +82,21 @@ Page({
       const itemTotal = itemRows.reduce((sum, item) => sum + item.quantity, 0);
       const notices = [];
 
-      if (companiesResult?.error) notices.push(`公司资料读取失败：${dbUtils.errorMessage(companiesResult.error)}`);
       if (detailsResult?.error) notices.push(`工票明细读取失败：${dbUtils.errorMessage(detailsResult.error)}。请确认已创建 work_details 集合。`);
 
-      // 实际完成数量：如果未设置，默认等于额定数量
-      const actualCompletedQuantity = order.actualCompletedQuantity != null ? Number(order.actualCompletedQuantity) : (itemTotal || Number(order.totalQuantity || 0));
-      const actualColorData = order.actualColorData || {};
-
       this.setData({
-        order: { ...order, totalQuantity: itemTotal || Number(order.totalQuantity || 0), actualCompletedQuantity, actualColorData, createDateText: dbUtils.formatDate(order.createDate), companyUnitPriceText: formatMoney(order.companyUnitPrice) },
+        order: { ...order, totalQuantity: itemTotal || Number(order.totalQuantity || 0), createDateText: dbUtils.formatDate(order.createDate), companyUnitPriceText: formatMoney(order.companyUnitPrice) },
         companyName: (companies.find(x => x._id === order.companyId) || {}).name || '未填写公司',
-        processes: (order.templateSnapshot || []).map(name => ({ name, assigned: totals[name] || 0, percent: itemTotal || order.totalQuantity ? Math.min(100, Math.round((totals[name] || 0) / (itemTotal || order.totalQuantity) * 100)) : 0, sizeBreakdown: sizeBreakdowns[name] || null })),
-        itemRows, itemTotal, workDetailsByColor, loadNotice: notices.join('\n')
+        processes: (order.templateSnapshot || []).map((name, idx) => ({ key: name + '_' + idx, name, assigned: totals[name] || 0, percent: itemTotal || order.totalQuantity ? Math.min(100, Math.round((totals[name] || 0) / (itemTotal || order.totalQuantity) * 100)) : 0, sizeBreakdown: sizeBreakdowns[name] || null, sizeBreakdownList: Object.entries(sizeBreakdowns[name] || {}).map(([nm, q]) => ({ name: nm, qty: q })) })),
+        itemRows, itemTotal, workDetailsByColor, loadNotice: notices.join('\n'), loadError: false
       });
 
-      // 记录加载时的版本信息，供写入时做乐观锁校验
+      // 记录加载时的版本号，供写入时做乐观锁校验
       this.loadedVersion = Number(order._version || 0);
-      this.loadedUpdatedAt = order.updatedAt || null;
 
     } catch (e) {
       console.error('生产单详情加载失败', e);
+      this.setData({ loadError: true });
       wx.showModal({ title: '生产单详情加载失败', content: dbUtils.errorMessage(e), showCancel: false });
     }
   },
@@ -124,14 +123,30 @@ Page({
   },
   editOrder() { wx.navigateTo({ url: `/pages/order-edit/order-edit?id=${this.id}` }); },
   async toggleStatus() {
-    const status = this.data.order.status === '进行中' ? '已完成' : '进行中';
+    const target = this.data.order.status === '进行中' ? '已完成' : '进行中';
+    // 软提醒：标记"已完成"时若存在未报满的工序，弹窗警示差异但允许继续（业务确认：警示不拦截）
+    if (target === '已完成') {
+      const total = this.data.itemTotal || Number(this.data.order.totalQuantity || 0);
+      const incomplete = (this.data.processes || []).filter(p => total > 0 && (p.assigned || 0) < total);
+      if (incomplete.length) {
+        const detail = incomplete.map(p => `${p.name}（${p.assigned}/${total}）`).join('、');
+        const confirmed = await new Promise(resolve => wx.showModal({
+          title: '⚠️ 有工序尚未报满',
+          content: `以下工序未达到订单总数：${detail}。\n确定仍要标记为已完成吗？`,
+          confirmText: '仍要完成',
+          cancelText: '再想想',
+          success: r => resolve(!!r.confirm),
+          fail: () => resolve(false)
+        }));
+        if (!confirmed) return;
+      }
+    }
     try {
-      const ok = await this._guardedUpdate({ status });
+      const ok = await this._guardedUpdate({ status: target });
       if (!ok) return this._conflict();
-      this.loadedUpdatedAt = new Date(); // serverDate 值本地拿不到，刷新拉最新
-      this.setData({ 'order.status': status });
+      this.setData({ 'order.status': target });
       wx.showToast({ title: '状态已更新' });
-      this.load(); // 静默刷新同步最新 updatedAt
+      this.load(); // 静默刷新同步最新数据
     }
       catch (e) { wx.showModal({ title: '更新失败', content: dbUtils.errorMessage(e), showCancel: false }); }
   },
@@ -206,12 +221,12 @@ Page({
       dbUtils.clearCache(`order_${this.id}`);
 
       // 按订单尺码配置变化，同步更新所有工人的 sizeDetails
-      let syncCount = 0;
+      let syncRes = null;
       if (itemColor && Object.keys(oldSizeConfig).length > 0) {
         const newItemForSync = newItems[editingItemIndex];
         const newSizeConfig = newItemForSync && newItemForSync.sizeConfig && newItemForSync.sizeConfig.sizeQty ? { ...newItemForSync.sizeConfig.sizeQty } : {};
         try {
-          syncCount = await dbUtils.syncWorkerSizeDetailsByOrderConfig(this.id, itemColor, newSizeConfig, oldSizeConfig);
+          syncRes = await dbUtils.syncWorkerSizeDetailsByOrderConfig(this.id, itemColor, newSizeConfig, oldSizeConfig);
         } catch (syncErr) {
           console.warn('同步工人尺码失败', syncErr);
         }
@@ -234,8 +249,14 @@ Page({
       });
 
       this.closeSizeEdit();
-      if (syncCount > 0) {
-        wx.showToast({ title: `已保存并同步 ${syncCount} 位工人`, icon: 'none', duration: 2500 });
+      if (syncRes && syncRes.failed > 0) {
+        wx.showModal({
+          title: '部分工人记录未同步',
+          content: `订单已保存，但有 ${syncRes.failed} 条工人工票的尺码同步失败（多为网络原因）。\n请重新保存一次该尺码以重试同步。`,
+          showCancel: false
+        });
+      } else if (syncRes && syncRes.updated > 0) {
+        wx.showToast({ title: `已保存并同步 ${syncRes.updated} 位工人`, icon: 'none', duration: 2500 });
       } else {
         wx.showToast({ title: '已保存' });
       }
@@ -253,6 +274,16 @@ Page({
     const index = Number(e.currentTarget.dataset.index);
     const item = this.data.itemRows[index];
     if (!item) return;
+
+    // 历史订单没有 items 字段：列表显示的是 normalizeItems 的兜底行，数据库并无此行可删
+    if (!Array.isArray(this.data.order.items) || !(this.data.order.items || []).length) {
+      wx.showModal({
+        title: '历史单据',
+        content: '该生产单是历史数据（无明细行），显示的行仅为汇总展示，无法逐行删除。',
+        showCancel: false
+      });
+      return;
+    }
 
     const color = (item.color || '').trim();
     const workRecords = this.data.workDetailsByColor[color] || [];
@@ -346,7 +377,8 @@ Page({
             wx.navigateBack();
           }, 500);
         } catch (e) {
-          if (e.message.includes('已被修改')) {
+          // 用 isConflict 判断而非 e.message.includes：部分错误只有 errMsg，message 为 undefined 会在 catch 内再抛 TypeError
+          if (dbUtils.isConflict(e)) {
             this._conflict();
           } else {
             wx.showModal({ title: '删除失败', content: dbUtils.errorMessage(e), showCancel: false });
@@ -356,107 +388,13 @@ Page({
         }
       }
     });
-  },
-
-  // ========== 实际完成数量调整 ==========
-  // 阻止事件冒泡（弹窗内容区使用）
-  stopPropagation() {},
-  openActualQtyEdit() {
-    const order = this.data.order;
-    const itemRows = this.data.itemRows;
-    // 初始化表单：实际总数 + 各颜色/码数的实际数量
-    const colorData = {};
-    itemRows.forEach(item => {
-      const color = item.color || '—';
-      const sizes = item.sizeConfig && item.sizeConfig.sizes ? item.sizeConfig.sizes : [];
-      const sizeQty = {};
-      if (sizes.length > 0) {
-        sizes.forEach(s => {
-          // 优先取 actualColorData 中的值，否则取额定值
-          const actualVal = order.actualColorData && order.actualColorData[color] && order.actualColorData[color][s];
-          sizeQty[s] = actualVal != null ? String(actualVal) : String(item.sizeConfig.sizeQty[s] || 0);
-        });
-      }
-      const actualTotal = order.actualColorData && order.actualColorData[color] && order.actualColorData[color].total;
-      colorData[color] = {
-        total: actualTotal != null ? String(actualTotal) : String(item.quantity || 0),
-        sizes: sizeQty,
-        hasSizes: sizes.length > 0,
-        sizeList: sizes
-      };
-    });
-    this.setData({
-      showActualQtyModal: true,
-      modalClosing: false,
-      actualQtyForm: {
-        total: String(order.actualCompletedQuantity || this.data.itemTotal || 0),
-        colorData
-      }
-    });
-  },
-  inputActualTotal(e) {
-    this.setData({ 'actualQtyForm.total': e.detail.value });
-  },
-  inputActualColorTotal(e) {
-    const { color } = e.currentTarget.dataset;
-    this.setData({ [`actualQtyForm.colorData.${color}.total`]: e.detail.value });
-  },
-  inputActualSize(e) {
-    const { color, size } = e.currentTarget.dataset;
-    this.setData({ [`actualQtyForm.colorData.${color}.sizes.${size}`]: e.detail.value });
-    // 自动计算该颜色的总数
-    const colorData = this.data.actualQtyForm.colorData[color];
-    if (colorData && colorData.hasSizes) {
-      let sum = 0;
-      Object.keys(colorData.sizes).forEach(s => { sum += Number(colorData.sizes[s]) || 0; });
-      this.setData({ [`actualQtyForm.colorData.${color}.total`]: String(sum) });
-    }
-  },
-  closeActualQtyModal() {
-    this.setData({ modalClosing: true });
-    setTimeout(() => {
-      this.setData({ showActualQtyModal: false, modalClosing: false });
-    }, 220);
-  },
-  async saveActualQty() {
-    const form = this.data.actualQtyForm;
-    const total = Number(form.total) || 0;
-    if (total <= 0) {
-      return wx.showToast({ title: '请输入有效数量', icon: 'none' });
-    }
-    // 构建 actualColorData
-    const actualColorData = {};
-    Object.keys(form.colorData).forEach(color => {
-      const cd = form.colorData[color];
-      const entry = { total: Number(cd.total) || 0 };
-      if (cd.hasSizes) {
-        Object.keys(cd.sizes).forEach(s => {
-          entry[s] = Number(cd.sizes[s]) || 0;
-        });
-      }
-      actualColorData[color] = entry;
-    });
-    try {
-      wx.showLoading({ title: '保存中', mask: true });
-      const ok = await this._guardedUpdate({
-        actualCompletedQuantity: total,
-        actualColorData
-      });
-      wx.hideLoading();
-      if (!ok) return this._conflict();
-      wx.showToast({ title: '已保存', icon: 'success' });
-      this.closeActualQtyModal();
-      this.load();
-    } catch (e) {
-      wx.hideLoading();
-      wx.showModal({ title: '保存失败', content: dbUtils.errorMessage(e), showCancel: false });
-    }
   }
 });
 
 function normalizeItems(items, legacyTotal) {
   const source = Array.isArray(items) && items.length ? items : [{ garment: '上衣', color: '', quantity: legacyTotal || 0 }];
   return source.map(item => ({
+    rid: uid(),
     garment: item.garment || '上衣',
     color: item.color || '—',
     quantity: Number(item.quantity) || 0,
@@ -467,3 +405,4 @@ function normalizeItems(items, legacyTotal) {
     } : null
   }));
 }
+function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }

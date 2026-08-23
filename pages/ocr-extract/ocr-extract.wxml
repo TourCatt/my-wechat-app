@@ -4,6 +4,23 @@
     <view class="muted">点击文字框或下方标签选择对应字段，确认后回填生产单。</view>
   </view>
 
+  <!-- 已配对尺码：多颜色时按颜色标签页切换，点击标签撤销重选 -->
+  <view class="paired-card" wx:if="{{cur && cur.entries.length}}">
+    <scroll-view scroll-x class="color-tabs" wx:if="{{hasColors}}">
+      <view wx:for="{{colorGroups}}" wx:key="key"
+            class="color-tab {{index === activeColor ? 'color-tab-active' : ''}}"
+            data-index="{{index}}" bindtap="tapColorTab">{{item.name || '未分色'}}</view>
+      <view class="color-tab color-tab-add" bindtap="openColorModal">＋颜色</view>
+    </scroll-view>
+    <view class="paired-title">已配对尺码{{hasColors ? '（' + (cur.name || '未分色') + '）' : ''}}<text class="size-section-sub">点击标签撤销重选；＊为按小计推导的值</text></view>
+    <view class="size-chips">
+      <view wx:for="{{cur.entries}}" wx:key="name" class="size-chip paired-chip" data-name="{{item.name}}" bindtap="undoSizeEntry">
+        {{item.name}}={{item.qty}}{{item.inferred ? '＊' : ''}}<text class="chip-undo">↩</text>
+      </view>
+    </view>
+    <view class="paired-total">合计 {{cur.total}} 件</view>
+  </view>
+
   <!-- 图片区域 -->
   <view class="frame" wx:if="{{imageUrl}}">
     <image class="source-image" src="{{imageUrl}}" mode="widthFix"/>
@@ -44,8 +61,90 @@
       <text class="summary-style">款号 {{tagCount.style}}</text>
       <text class="summary-quantity">件数 {{tagCount.quantity}}</text>
       <text class="summary-price">单价 {{tagCount.price}}</text>
+      <text class="summary-size">尺码 {{tagCount.size}}</text>
+      <text class="summary-number">数量 {{tagCount.number}}</text>
+    </view>
+    <view class="size-section" wx:if="{{!anySizes}}">
+      <view class="hint">未识别到尺码。可点击文字框选"标记为【尺码】"手动添加，或先添加颜色分组。</view>
+    </view>
+    <view class="size-section" wx:if="{{cur && (cur.pendingSizes.length || cur.looseNumbers.length)}}">
+      <view class="size-section-title">待配对尺码{{hasColors ? '（当前：' + (cur.name || '未分色') + '）' : ''}}<text class="size-section-sub">自动配对失败？点尺码标签关联数量</text></view>
+      <view class="size-chips" wx:if="{{cur.pendingSizes.length}}">
+        <view wx:for="{{cur.pendingSizes}}" wx:key="*this" class="size-chip pending-chip" data-name="{{item}}" bindtap="tapPendingSize">
+          {{item}}<text class="chip-add">＋</text>
+        </view>
+      </view>
+      <view class="loose-wrap" wx:if="{{cur && cur.looseNumbers.length}}">
+        <text class="loose-label">数字池：</text>
+        <text wx:for="{{cur.looseNumbers}}" wx:key="*this" class="loose-num">{{item}}</text>
+      </view>
+    </view>
+    <view class="loose-wrap">
+      <text class="add-color-link" bindtap="openColorModal">＋ 添加颜色（多颜色各自分尺码）</text>
     </view>
     <view class="hint">未标记的文字框为灰色。点击任何框可修改或取消标记。</view>
+    <view class="debug-section">
+      <view class="debug-toggle" bindtap="toggleDebug">配对日志（点{{debugOpen ? '收起' : '展开'}}）· 构建 {{buildTag}}</view>
+      <text wx:if="{{debugOpen}}" class="debug-text" user-select>{{debugText}}</text>
+    </view>
+  </view>
+
+  <!-- 手动关联数量弹窗（待配对尺码兜底）：点数字即完成关联 -->
+  <view class="assign-mask {{modalClosing ? 'anim-mask-out' : 'anim-mask-in'}}" wx:if="{{showAssign}}" bindtap="closeAssign">
+    <view class="assign-modal {{modalClosing ? 'anim-popup-out' : 'anim-popup-in'}}" catchtap="noop">
+      <view class="assign-title">为「{{(cur && cur.name ? cur.name + ' · ' : '') + assignSize}}」关联数量</view>
+      <view class="assign-nums" wx:if="{{cur && cur.looseNumbers.length}}">
+        <view wx:for="{{cur.looseNumbers}}" wx:key="*this" class="assign-num" data-qty="{{item}}" bindtap="assignFromLoose">{{item}}</view>
+      </view>
+      <view class="hint" wx:else>数字池为空：可点击图中文字框选"标记为数量"加入，或直接输入</view>
+      <view class="assign-row">
+        <input class="assign-input" type="number" value="{{assignQty}}" placeholder="或手动输入数量" bindinput="inputAssignQty"/>
+        <button class="assign-ok" size="mini" bindtap="assignManual">确认</button>
+      </view>
+      <view class="assign-row assign-footer">
+        <button class="assign-ghost" size="mini" bindtap="ignorePendingSize">忽略此尺码</button>
+        <button class="assign-ghost" size="mini" bindtap="closeAssign">取消</button>
+      </view>
+    </view>
+  </view>
+
+  <!-- 添加颜色弹窗：手动建一个颜色分组，切到该组后用"标记为尺码/数量"构建 -->
+  <view class="assign-mask {{modalClosing ? 'anim-mask-out' : 'anim-mask-in'}}" wx:if="{{showColorModal}}" bindtap="cancelColorModal">
+    <view class="assign-modal {{modalClosing ? 'anim-popup-out' : 'anim-popup-in'}}" catchtap="noop">
+      <view class="assign-title">添加颜色</view>
+      <view class="assign-row">
+        <input class="assign-input" value="{{newColorName}}" placeholder="输入颜色名称（如 黑色）" bindinput="inputColorName"/>
+        <button class="assign-ok" size="mini" bindtap="confirmColorModal">确认</button>
+      </view>
+      <view class="assign-row assign-footer">
+        <button class="assign-ghost" size="mini" bindtap="cancelColorModal">取消</button>
+      </view>
+    </view>
+  </view>
+
+  <!-- 文字块标记菜单（尺码/数量分开设，配对由用户点击完成） -->
+  <view class="assign-mask {{modalClosing ? 'anim-mask-out' : 'anim-mask-in'}}" wx:if="{{showTagMenu}}" bindtap="closeTagMenu">
+    <view class="assign-modal {{modalClosing ? 'anim-popup-out' : 'anim-popup-in'}}" catchtap="noop">
+      <view class="assign-title">标记该文字块</view>
+      <view class="tagmenu-list">
+        <view class="tagmenu-item" data-key="company" bindtap="applyTagMenu">公司名</view>
+        <view class="tagmenu-item" data-key="style" bindtap="applyTagMenu">款号</view>
+        <view class="tagmenu-item" data-key="quantity" bindtap="applyTagMenu">总件数</view>
+        <view class="tagmenu-item" data-key="price" bindtap="applyTagMenu">公司单价</view>
+        <view class="tagmenu-item tagmenu-size" data-key="size" bindtap="applyTagMenu">尺码（加入待配对列表）</view>
+        <view class="tagmenu-item tagmenu-number" data-key="number" bindtap="applyTagMenu">数量（加入数字池）</view>
+        <view class="tagmenu-item tagmenu-ignore" data-key="ignore" bindtap="applyTagMenu">取消标记 / 忽略</view>
+      </view>
+    </view>
+  </view>
+
+  <!-- 校验状态卡片：数量平衡/尺码连续性/异常值（识别完成与每次修改后实时刷新） -->
+  <view class="validation-card {{validation.ok ? 'validation-ok' : 'validation-bad'}}" wx:if="{{validation && validation.hasData}}">
+    <view wx:if="{{validation.ok}}">✅ {{validation.summary}}</view>
+    <block wx:else>
+      <view class="validation-title">⚠️ {{validation.summary}}</view>
+      <view class="validation-item" wx:for="{{validation.errors}}" wx:key="index">{{item.message}}</view>
+    </block>
   </view>
 
   <view class="bottom-actions">

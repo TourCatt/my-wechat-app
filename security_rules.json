@@ -4,13 +4,11 @@
   "loginRequirement": "auth.openid != null",
   "collections": {
     "companies": { "read": true, "write": true },
-    "factories": { "read": true, "write": true },
+    "misc_fees": { "read": true, "write": true },
     "monthly_notes": { "read": true, "write": true },
     "production_orders": { "read": true, "write": true },
     "revoke_logs": { "read": true, "write": true },
-    "styles": { "read": true, "write": true },
     "template_library": { "read": true, "write": true },
-    "wage_records": { "read": true, "write": true },
     "work_details": { "read": true, "write": true },
     "workers": { "read": true, "write": true }
   },
