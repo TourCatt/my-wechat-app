@@ -149,7 +149,10 @@
             >
               <view class="sub-order-top">
                 <view class="sub-style">{{order.styleNumber}}</view>
-                <text class="sub-status {{order.status === '已完成' ? 'done' : ''}}">{{order.status}}</text>
+                <view class="sub-badges">
+                  <text wx:if="{{order.isBackfill}}" class="sub-backfill">补录</text>
+                  <text class="sub-status {{order.status === '已完成' ? 'done' : ''}}">{{order.status}}</text>
+                </view>
               </view>
               <view class="sub-order-bottom">
                 <text class="sub-info">总件数 <text class="sub-qty">{{order.totalQuantity}}</text> 件</text>

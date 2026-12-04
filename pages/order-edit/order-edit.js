@@ -9,6 +9,27 @@ const GARMENTS = ['上衣', '裤子', '裙子', '外套', '其他'];
 const ALPHA_SIZES = ['5XS', '4XS', '3XS', '2XS', 'XS', 'S', 'M', 'L', 'XL', '2XL', '3XL', '4XL', '5XL'];
 // 新建工单草稿的本地存储键（图片存的是云端 fileID，草稿可跨次恢复）
 const DRAFT_KEY = 'order_edit_draft';
+// 补录回溯上限（月）：最多只允许补录 12 个月内的归属月
+const BACKFILL_MAX_MONTHS = 12;
+
+// 'YYYY-MM' 合法性校验
+function isMonthKey(v) {
+  return /^\d{4}-\d{2}$/.test(String(v || ''));
+}
+// 本地时区的当前月份键（不能用 toISOString，UTC 会在每月 1 日 0:00-8:00 取到上月）
+function currentMonthKey(base) {
+  const d = base ? new Date(base) : new Date();
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+}
+// 在给定月份键上做月份加减（跨年由 Date 自动进位）
+function shiftMonthKey(monthKey, offset) {
+  const parts = String(monthKey || '').split('-');
+  const y = Number(parts[0]);
+  const m = Number(parts[1]);
+  const d = new Date(y, m - 1, 1);
+  d.setMonth(d.getMonth() + offset);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+}
 
 Page({
   data: {
@@ -30,13 +51,38 @@ Page({
     duplicateWarnings: [],
     duplicateTotal: 0,
     duplicateRange: 'month',
+    // 归属月（补录）：决定工资/报表落在哪个月，与"录入时间 createDate"完全独立。
+    // targetMonth 默认继承列表页当前筛选月，用户在表单里可改；todayMonth/minMonth 供 picker 约束。
+    targetMonth: '',
+    todayMonth: '',
+    minMonth: '',
+    isBackfill: false,
+    // 编辑模式下该单本身是否为补录单（只读展示用，与上面的可编辑 isBackfill 分开）
+    orderIsBackfill: false,
+    // 目标月已有生产单时的提醒文案（不拦死，仅提示）
+    monthSettledHint: '',
     // 款号校准：歧义/手写字符的常驻人工核对提示（不阻断保存）
     styleNoHint: ''
   },
   onLoad(options) {
     refreshRotateConfig(); // 后台预取 OCR 止血开关（不阻塞页面加载，取不到默认开启）
     this._initNavBar();
-    this.setData({ isEdit: !!options.id, orderId: options.id || '' });
+    const today = currentMonthKey();
+    // 归属月默认值：列表页传入的筛选月优先，缺省回退当前自然月。
+    // 只在新建模式生效——编辑模式不允许移动已有工单的归属月（会连带改掉已核算的工资）。
+    const incoming = String((options && options.month) || '').trim();
+    let target = today;
+    if (isMonthKey(incoming) && incoming <= today && incoming >= shiftMonthKey(today, -BACKFILL_MAX_MONTHS)) {
+      target = incoming;
+    }
+    this.setData({
+      isEdit: !!options.id,
+      orderId: options.id || '',
+      targetMonth: target,
+      todayMonth: today,
+      minMonth: shiftMonthKey(today, -BACKFILL_MAX_MONTHS),
+      isBackfill: target !== today
+    });
     this.loadOptions().then(() => options.id ? this.loadOrder(options.id) : this.afterNewReady());
   },
   // 计算自定义导航栏高度（状态栏 + 与右上角胶囊对齐的导航内容区）
@@ -97,7 +143,9 @@ Page({
         templateName: this.data.templateName,
         templateKeyword: this.data.templateKeyword,
         imageList: this.data.imageList,
-        totalQuantity: this.data.totalQuantity
+        totalQuantity: this.data.totalQuantity,
+        // 归属月随草稿一起存：恢复草稿时若丢掉月份，补录单会静默变回"本月"
+        targetMonth: this.data.targetMonth
       });
     } catch (e) {
       wx.showToast({ title: '草稿保存失败', icon: 'none' });
@@ -139,6 +187,8 @@ Page({
   // 新建模式、基础资料加载完成后：检测草稿并询问是否继续
   afterNewReady() {
     this.recalculateTotal();
+    // 从列表页继承到补录月时，先提示该月是否已有单据（只提示不拦截）
+    if (this.data.isBackfill && this.data.targetMonth) this._checkMonthOccupied(this.data.targetMonth);
     let draft = null;
     try { draft = wx.getStorageSync(DRAFT_KEY); } catch (e) {}
     if (draft && draft.form) {
@@ -155,8 +205,16 @@ Page({
     }
   },
   async _restoreDraft(draft) {
+    // 归属月：草稿里的月份优先，但仍需过一遍范围校验（存档期间可能已跨月，导致草稿月份越界）
+    const today = this.data.todayMonth || currentMonthKey();
+    const min = this.data.minMonth || shiftMonthKey(today, -BACKFILL_MAX_MONTHS);
+    const draftMonth = String(draft.targetMonth || '');
+    const target = (isMonthKey(draftMonth) && draftMonth <= today && draftMonth >= min) ? draftMonth : (this.data.targetMonth || today);
     this.setData({
       form: draft.form,
+      targetMonth: target,
+      isBackfill: target !== today,
+      monthSettledHint: '',
       companyIndex: typeof draft.companyIndex === 'number' ? draft.companyIndex : -1,
       companyName: draft.companyName || '',
       templateIndex: typeof draft.templateIndex === 'number' ? draft.templateIndex : -1,
@@ -166,6 +224,8 @@ Page({
       totalQuantity: draft.totalQuantity || 0
     }, async () => {
       this.recalculateTotal();
+      // 恢复出补录月时同步跑一次"该月是否已有单据"的提示，避免用户凭空以为这是全新月份
+      if (target !== today) this._checkMonthOccupied(target);
       if (draft.imageList && draft.imageList.length) {
         const urls = await this.resolveImageUrls(draft.imageList);
         this.setData({ imageUrlList: urls });
@@ -193,6 +253,11 @@ Page({
         form: { companyId: order.companyId || '', templateId: order.templateId || '', styleNumber: order.styleNumber || '', companyUnitPrice: order.companyUnitPrice || '', items },
         imageList: order.imageList || [], companyIndex,
         companyName: companyIndex >= 0 ? this.data.companies[companyIndex].name : '', templateName: '已保存模板快照',
+        // 编辑模式只读展示归属月，不参与保存（common 里不带 month，编辑不会移动已有工单的月份）
+        targetMonth: isMonthKey(order.month) ? order.month : this.data.targetMonth,
+        orderIsBackfill: !!order.isBackfill,
+        isBackfill: false,
+        monthSettledHint: '',
         quantityManuallyEdited: {}
       }, async () => {
         this.recalculateTotal();
@@ -235,6 +300,36 @@ Page({
   pickTemplate(e) {
     const templateIndex = Number(e.detail.value), template = this.data.templates[templateIndex];
     if (template) this.setData({ templateIndex, templateName: template.templateName, 'form.templateId': template._id });
+  },
+  // 选择归属月：只改"算哪个月的工资"，不动 createDate（录入时间仍由系统在保存时写当前时刻）
+  pickTargetMonth(e) {
+    const raw = String((e && e.detail && e.detail.value) || '');
+    if (!isMonthKey(raw)) return;
+    const today = this.data.todayMonth || currentMonthKey();
+    const min = this.data.minMonth || shiftMonthKey(today, -BACKFILL_MAX_MONTHS);
+    // picker 已用 start/end 约束，这里再兜一层：手改参数/机型差异都不能突破范围
+    if (raw > today) { toast('归属月不能选未来月份'); return; }
+    if (raw < min) { toast(`最多只能补录 ${BACKFILL_MAX_MONTHS} 个月内的工单`); return; }
+    this.setData({ targetMonth: raw, isBackfill: raw !== today, monthSettledHint: '' }, () => {
+      this._checkMonthOccupied(raw);
+    });
+  },
+  // 目标月已有生产单 → 提示"该月数据已参与过核算"，但不拦保存（用户自行决定）。
+  // 查询失败静默放行：这是提示性信息，不能因为读不到就把用户堵在保存前。
+  async _checkMonthOccupied(monthKey) {
+    if (!isMonthKey(monthKey)) return;
+    try {
+      const db = app.globalData.db || wx.cloud.database();
+      const res = await db.collection('production_orders').where({ month: monthKey }).count();
+      const n = Number(res && res.total) || 0;
+      // 异步返回时用户可能已改选别的月份，丢弃过期结果
+      if (this.data.targetMonth !== monthKey) return;
+      if (n > 0) {
+        this.setData({ monthSettledHint: `该月已有 ${n} 张生产单，可能已据此核算过工资；保存后该月金额会随之变化。` });
+      }
+    } catch (e) {
+      console.warn('[order-edit] 归属月占用检查失败（按"未核算"处理，不阻断保存）:', e && e.message);
+    }
   },
   searchTemplate(e) {
     const keyword = e.detail.value.trim();
@@ -564,6 +659,16 @@ Page({
       this.setData({ styleNoHint: nr.warnings.length ? nr.warnings[0] : '' });
     }
     if (!f.styleNumber || !String(f.styleNumber).trim()) return toast('请填写款号');
+    // 归属月校验（仅新建）：补录时归属月由用户指定，必须落在 [minMonth, 今天] 内。
+    // 编辑模式不校验也不写 month —— 移动已核算月份的工单会影响工资，不在本功能范围。
+    if (!this.data.isEdit) {
+      const today = this.data.todayMonth || currentMonthKey();
+      const min = this.data.minMonth || shiftMonthKey(today, -BACKFILL_MAX_MONTHS);
+      const tm = String(this.data.targetMonth || '');
+      if (!isMonthKey(tm)) return toast('请选择归属月份');
+      if (tm > today) return toast('归属月不能选未来月份');
+      if (tm < min) return toast(`最多只能补录 ${BACKFILL_MAX_MONTHS} 个月内的工单`);
+    }
     if (!this.data.totalQuantity) return toast('请至少填写一行产品明细数量');
     // 数量必须是正整数（拦截 0、负数、小数与非数字输入）
     if (f.items.some(item => { const q = Number(item.quantity); return !Number.isInteger(q) || q <= 0; })) {
@@ -765,13 +870,21 @@ Page({
           return false;
         }
         const now = new Date();
+        // 归属月由用户指定（补录上月时 ≠ 今天所在月），createDate 始终是真实录入时间。
+        // 二者严格分离：month 决定工资/报表归属，createDate 决定"什么时候录的"，
+        // 后者绝不参与工资口径，也不能被补录改写。
+        const targetMonth = isMonthKey(this.data.targetMonth)
+          ? this.data.targetMonth
+          : `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
         const addData = {
           ...common,
           templateId: String(f.templateId),
           templateSnapshot: JSON.parse(JSON.stringify(template.processes || [])),
           status: '进行中',
           createDate: now,
-          month: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`,
+          month: targetMonth,
+          // 补录标记：仅供列表/详情区分"事后补录"与"当月实时录入"，不参与任何金额计算
+          isBackfill: targetMonth !== `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`,
           _version: 0
         };
         const addRes = await db.collection('production_orders').add({ data: addData });
@@ -863,7 +976,10 @@ Page({
         styleNo,
         this.data.duplicateRange,
         this.data.companies,
-        excludeOrderId
+        excludeOrderId,
+        // 补录时查重必须跟着"归属月"走，否则补上月的单查的是本月，
+        // 上月已有同款号查不出来，会重复建单。编辑模式沿用该单自己的月份。
+        this.data.targetMonth
       );
       this.setData({ duplicateWarnings: results.slice(0, 3), duplicateTotal: results.length });
       if (showModalOnMatch && results.length > 0) {

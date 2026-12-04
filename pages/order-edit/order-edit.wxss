@@ -29,6 +29,8 @@
 .link{font-size:28rpx;color:#B85C19}
 .template-picker{margin-top:14rpx}
 .hint{font-size:26rpx;color:#666666;line-height:1.5;margin-top:14rpx}
+/* 归属月已核算提示：只提醒不拦截，用暖色区别于普通说明文字 */
+.month-settled-hint{color:#B85C19}
 .readonly{background:var(--bg-secondary);color:var(--text-muted);border-radius:14rpx;padding:22rpx;border:1rpx dashed var(--border-color)}
 
 .detail-header,.photo-header{display:flex;justify-content:space-between;gap:14rpx}

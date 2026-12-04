@@ -1,6 +1,9 @@
 .order-hero{position:relative;background:linear-gradient(135deg,#E8833A,#D06E28);border-radius:20rpx;padding:32rpx;color:#fff;box-shadow:0 8rpx 24rpx rgba(232,131,58,.25)}
 .hero-title{font-size:34rpx;font-weight:600;margin:18rpx 0 10rpx}
 .hero-company{font-size:28rpx}
+/* 归属月：补录单的归属月 ≠ 创建日期，必须单独显示，否则看不出这单算哪个月的工资 */
+.hero-month{font-size:26rpx;opacity:.9;margin-top:8rpx}
+.hero-backfill{background:#F0F4FF;color:#35509A;padding:2rpx 12rpx;border-radius:10rpx;margin-left:12rpx;font-size:22rpx}
 .hero-status{position:absolute;right:28rpx;top:30rpx;color:#fff;background:rgba(0,0,0,.28);padding:8rpx 16rpx;border-radius:16rpx;font-size:26rpx}
 
 .notice{white-space:pre-line;background:#FDF3EB;color:#B85C19;border-radius:16rpx;padding:18rpx 22rpx;font-size:26rpx;line-height:1.5;margin-top:16rpx}

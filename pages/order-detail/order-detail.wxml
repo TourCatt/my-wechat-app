@@ -2,6 +2,7 @@
   <view class="order-hero">
     <view class="hero-title">{{order.styleNumber}}</view>
     <view class="hero-company">{{companyName}} · 创建于 {{order.createDateText}}</view>
+    <view wx:if="{{order.monthText}}" class="hero-month">归属月份 {{order.monthText}}<text wx:if="{{order.isBackfill}}" class="hero-backfill">补录</text></view>
     <text class="hero-status">{{order.status}}</text>
   </view>
 

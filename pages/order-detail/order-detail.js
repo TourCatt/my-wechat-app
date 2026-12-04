@@ -98,7 +98,15 @@ Page({
       if (detailsResult?.error) notices.push(`工票明细读取失败：${dbUtils.errorMessage(detailsResult.error)}。请确认已创建 work_details 集合。`);
 
       this.setData({
-        order: { ...order, totalQuantity: itemTotal || Number(order.totalQuantity || 0), createDateText: dbUtils.formatDate(order.createDate), companyUnitPriceText: formatMoney(order.companyUnitPrice) },
+        order: {
+          ...order,
+          totalQuantity: itemTotal || Number(order.totalQuantity || 0),
+          createDateText: dbUtils.formatDate(order.createDate),
+          // 归属月与录入时间并列展示：补录单二者不同，只显示 createDate 会让人误以为记错了月份
+          monthText: /^\d{4}-\d{2}$/.test(String(order.month || '')) ? String(order.month) : '',
+          isBackfill: !!order.isBackfill,
+          companyUnitPriceText: formatMoney(order.companyUnitPrice)
+        },
         companyName: (companies.find(x => x._id === order.companyId) || {}).name || '未填写公司',
         processes: (order.templateSnapshot || []).map((proc, idx) => {
           const name = typeof proc === 'string' ? proc : (proc.name || proc.processName || '未知工序');

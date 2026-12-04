@@ -166,25 +166,28 @@ function _currentMonth() {
  * @param {string} range - 'month' 或 'year'
  * @param {Array} companies - 公司列表（用于解析 companyId 为公司名），需包含 _id 和 name
  * @param {string} [excludeOrderId] - 排除的生产单ID（编辑已有单据时排除自身）
+ * @param {string} [targetMonth] - 归属月 'YYYY-MM'（补录时由表单指定）。不传则用当前自然月。
+ *   补录上月工单时必须传目标月，否则查重查的是本月，上月同款号查不到、会被重复录入。
  * @returns {Promise<Array>} 相似款号列表 [{styleNo, company, createdAt, similarity}]
  */
-async function checkDuplicateStyleNo(styleNo, range, companies = [], excludeOrderId) {
+async function checkDuplicateStyleNo(styleNo, range, companies = [], excludeOrderId, targetMonth) {
   const input = normalizeStyleNo(styleNo);
   if (!input) return [];
   const db = getDb();
-  const now = new Date();
-  const year = String(now.getFullYear());
   const currentMonth = _currentMonth();
+  // 补录场景：查重跟着"归属月"走，而不是当前自然月。传了合法 YYYY-MM 才采信。
+  const scopeMonth = /^\d{4}-\d{2}$/.test(String(targetMonth || '')) ? String(targetMonth) : currentMonth;
 
   // 构建查询条件
   const _ = db.command;
   const condition = {};
   if (range === 'month') {
-    condition.month = currentMonth;
+    condition.month = scopeMonth;
   } else {
     // 全年范围：优先 RegExp，部分云环境不支持时回退客户端过滤
+    // 年份同样跟随归属月（跨年补录时用目标月所属年，否则查的是今年、漏掉去年同款号）
     try {
-      condition.month = new RegExp('^' + year + '-');
+      condition.month = new RegExp('^' + scopeMonth.slice(0, 4) + '-');
     } catch (e) {
       // 无过滤，客户端处理
     }
@@ -199,7 +202,7 @@ async function checkDuplicateStyleNo(styleNo, range, companies = [], excludeOrde
 
   // 如果 RegExp 查询没生效（返回空或全部），客户端按年过滤
   if (range === 'year') {
-    const yearPrefix = year + '-';
+    const yearPrefix = scopeMonth.slice(0, 4) + '-';
     orders = orders.filter(o => String(o.month || '').startsWith(yearPrefix));
   }
 

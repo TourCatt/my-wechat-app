@@ -389,6 +389,16 @@
   font-size: 26rpx;
 }
 .sub-status.done { background: #F6FFED; color: #389E0D; }
+/* 补录标记：与实时录入区分，视觉权重低于状态标签，避免抢焦点 */
+.sub-badges { display: flex; align-items: center; }
+.sub-backfill {
+  background: #F0F4FF;
+  color: #35509A;
+  padding: 4rpx 12rpx;
+  border-radius: 12rpx;
+  font-size: 22rpx;
+  margin-right: 10rpx;
+}
 .sub-order-bottom {
   display: flex;
   align-items: center;

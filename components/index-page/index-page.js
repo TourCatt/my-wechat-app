@@ -206,13 +206,21 @@ Component({
       const allOrders = (orders || []).map(x => {
         const d = new Date(x.createDate);
         const valid = !Number.isNaN(d.getTime());
+        // 归属月优先取 month 字段（补录单在这里与"录入时间"分离）：
+        // 补录上月的单 createDate 是今天，若仍用 createDate 派生，它会出现在本月列表里而不是上月。
+        // month 缺失/格式非法时才回退 createDate 派生，保持历史数据行为不变。
+        const monthField = String(x.month || '').trim();
+        const monthKey = /^\d{4}-\d{2}$/.test(monthField)
+          ? monthField
+          : (valid ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` : '');
         return {
           ...x,
           companyName: map[x.companyId] || '未知公司',
           companyShort: (map[x.companyId] || '未').slice(0, 1),
           dateText: dbUtils.formatDate(x.createDate),
+          isBackfill: !!x.isBackfill,
           // createDate 缺失/非法时置空（否则生成 "NaN-NaN"，该单从月份视图中静默消失）
-          monthKey: valid ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` : ''
+          monthKey
         };
       });
       // 全量订单只存实例字段不进 data：WXML 只渲染聚合后的 grouped，
@@ -361,7 +369,11 @@ Component({
     },
 
     createOrder() {
-      wx.navigateTo({ url: '/pages/order-edit/order-edit' });
+      // 带上当前筛选月份：新建页据此把"归属月"默认设成用户正在看的这个月。
+      // 用户在列表里筛到 9 月再点新建，是要补 9 月的单，不能默认落到当前自然月。
+      const m = String(this.data.activeMonth || '').trim();
+      const q = /^\d{4}-\d{2}$/.test(m) ? ('?month=' + m) : '';
+      wx.navigateTo({ url: '/pages/order-edit/order-edit' + q });
     },
 
     openOrder(e) {
