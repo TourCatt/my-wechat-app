@@ -1,3 +1,6 @@
+// 宿主页三面板 swiper 与 4 项 tab 栏的序号映射（AI tab 独立成页，基础资料 tab3 ↔ 面板2）
+const tabMap = require('../../utils/tab-map.js');
+
 Page({
   data: {
     // 主 swiper 当前页（0 生产单 / 1 汇总报表 / 2 基础资料），与底部导航联动
@@ -10,7 +13,7 @@ Page({
     if (app && app.globalData && typeof app.globalData.pendingTabIndex === 'number') {
       const index = app.globalData.pendingTabIndex;
       app.globalData.pendingTabIndex = undefined;
-      this.setData({ currentTab: index });
+      this.setData({ currentTab: tabMap.tabToSwiper(index) });
     }
     // 延迟 100ms 同步底部导航，避免动画和页面渲染抢占资源导致卡顿
     setTimeout(() => this.syncTabBar(), 100);
@@ -26,7 +29,7 @@ Page({
   // 底部导航选中态与当前主 swiper 保持一致
   syncTabBar() {
     if (typeof this.getTabBar === 'function' && this.getTabBar()) {
-      this.getTabBar().setData({ selected: this.data.currentTab });
+      this.getTabBar().setData({ selected: tabMap.swiperToTab(this.data.currentTab) });
     }
   },
 

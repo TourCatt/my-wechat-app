@@ -73,24 +73,29 @@
       </view>
     </view>
 
-    <!-- 公司快筛（仅当前月有多公司时显示） -->
-    <scroll-view class="company-filter-bar" scroll-x enable-flex wx:if="{{companyFilter.length > 2}}">
-      <view
-        wx:for="{{companyFilter}}"
-        wx:key="id"
-        class="company-chip {{item.id === activeCompany ? 'company-chip-active' : ''}} press-scale"
-        data-id="{{item.id}}"
-        bindtap="selectCompany"
-      >{{item.name}}</view>
-    </scroll-view>
+    <!-- 公司快筛（独占一行，可横滑，末尾不被遮挡） -->
+    <view class="filter-bar-row" wx:if="{{companyFilter.length > 2}}">
+      <scroll-view class="company-filter-bar" scroll-x enable-flex>
+        <view
+          wx:for="{{companyFilter}}"
+          wx:key="id"
+          class="company-chip {{item.id === activeCompany ? 'company-chip-active' : ''}} press-scale"
+          data-id="{{item.id}}"
+          bindtap="selectCompany"
+        >{{item.name}}</view>
+      </scroll-view>
+    </view>
 
-    <!-- 生产单标题栏 -->
+    <!-- 生产单标题栏（标题在左，查重/新建在右） -->
     <view class="toolbar">
       <view>
         <text class="section-title">生产单</text>
         <text class="muted small"> · {{grouped.length}} 家公司</text>
       </view>
-      <button class="primary-btn add press-scale" bindtap="createOrder">＋ 新建</button>
+      <view class="filter-bar-actions">
+        <view class="dup-toolbar-btn press-scale" bindtap="openDupCheck">查重</view>
+        <view class="primary-btn add press-scale" bindtap="createOrder">+ 新建</view>
+      </view>
     </view>
 
     <!-- 按公司聚合折叠列表 -->
@@ -125,30 +130,34 @@
           </view>
         </view>
 
-        <!-- 展开后每张生产单 -->
+        <!-- 展开后每张生产单（组内跨月时插入月份分隔条） -->
         <view wx:if="{{grp.open}}" class="group-body">
-          <view
+          <block
             wx:for="{{grp.orders}}"
             wx:key="_id"
             wx:for-item="order"
             wx:for-index="subIndex"
-            class="sub-order-card anim-pop-item hoverable"
-            hover-class="item-hover"
-            hover-stay-time="120"
-            style="animation-delay: {{(subIndex < 8 ? subIndex : 7) * 0.05}}s;"
-            data-id="{{order._id}}"
-            bindtap="openOrder"
           >
-            <view class="sub-order-top">
-              <view class="sub-style">{{order.styleNumber}}</view>
-              <text class="sub-status {{order.status === '已完成' ? 'done' : ''}}">{{order.status}}</text>
+            <view wx:if="{{order.monthHeader}}" class="month-divider"><text class="month-divider-text">{{order.monthHeader}}</text></view>
+            <view
+              class="sub-order-card anim-pop-item hoverable"
+              hover-class="item-hover"
+              hover-stay-time="120"
+              style="animation-delay: {{(subIndex < 8 ? subIndex : 7) * 0.05}}s;"
+              data-id="{{order._id}}"
+              bindtap="openOrder"
+            >
+              <view class="sub-order-top">
+                <view class="sub-style">{{order.styleNumber}}</view>
+                <text class="sub-status {{order.status === '已完成' ? 'done' : ''}}">{{order.status}}</text>
+              </view>
+              <view class="sub-order-bottom">
+                <text class="sub-info">总件数 <text class="sub-qty">{{order.totalQuantity}}</text> 件</text>
+                <text class="sub-date">{{order.dateText}}</text>
+                <text class="sub-arrow">详情 ›</text>
+              </view>
             </view>
-            <view class="sub-order-bottom">
-              <text class="sub-info">总件数 <text class="sub-qty">{{order.totalQuantity}}</text> 件</text>
-              <text class="sub-date">{{order.dateText}}</text>
-              <text class="sub-arrow">详情 ›</text>
-            </view>
-          </view>
+          </block>
         </view>
       </view>
     </view>
@@ -170,5 +179,41 @@
     <view class="skeleton-bar" style="height: 120rpx; margin: 20rpx;"></view>
   </view>
 </block>
+
+  <!-- ===== 批量款号查重弹窗 ===== -->
+  <view wx:if="{{showDupCheck}}" class="dup-modal-mask" bindtap="closeDupCheck">
+    <view class="dup-modal" catchtap="dupStopProp">
+      <view class="dup-modal-head">
+        <text class="dup-modal-title">批量款号查重</text>
+        <view class="dup-modal-close" bindtap="closeDupCheck">x</view>
+      </view>
+      <view class="dup-range-row">
+        <view class="dup-range-label">查重范围：</view>
+        <view class="dup-range-btn-group">
+          <view class="dup-range-option {{dupCheckRange === 'month' ? 'active' : ''}}" bindtap="toggleDupRange">{{activeMonth || '本月'}}</view>
+          <view class="dup-range-option {{dupCheckRange === 'year' ? 'active' : ''}}" bindtap="toggleDupRange">全部</view>
+        </view>
+      </view>
+      <view class="dup-start-btn-wrap">
+        <view class="dup-start-btn {{dupCheckLoading ? 'loading' : ''}}" hover-class="dup-start-btn-hover" hover-stay-time="120" bindtap="doDupCheck">{{dupCheckLoading ? '查重中...' : '开始查重'}}</view>
+      </view>
+      <view wx:if="{{dupCheckLoading}}" class="dup-loading">正在获取数据并比对，请稍候...</view>
+      <view wx:elif="{{dupCheckTotal === 0 && !dupCheckLoading && dupCheckResults.length === 0 && dupCheckCheckedOnce}}" class="dup-result-empty">✅ 未发现重复款号</view>
+      <view wx:if="{{dupCheckResults.length}}" class="dup-result-list">
+        <view wx:for="{{dupCheckResults}}" wx:key="styleNo" class="dup-result-group">
+          <view class="dup-result-group-head">
+            <text class="dup-result-style">{{item.styleNo}}</text>
+            <text class="dup-result-count">{{item.count}} 次</text>
+          </view>
+          <view class="dup-result-order-list">
+            <view wx:for="{{item.orders}}" wx:key="_k" class="dup-result-order-item" hover-class="dup-result-order-hover" hover-stay-time="120" data-id="{{item._id}}" catchtap="openDupOrder">
+              <text class="dup-result-order-company">{{item.company}}</text>
+              <text class="dup-result-order-date">{{item.date}} ›</text>
+            </view>
+          </view>
+        </view>
+      </view>
+    </view>
+  </view>
 
 </view>

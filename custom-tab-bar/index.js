@@ -1,12 +1,16 @@
+// 宿主页三面板 swiper 与 4 项 tab 栏的序号映射（AI tab 独立成页）
+const tabMap = require('../utils/tab-map.js');
+
 Component({
   data: {
     selected: 0,
     sliderOffset: 0,
-    pressing: [false, false, false],
+    pressing: [false, false, false, false],
     animationReady: false,
     list: [
       { pagePath: '/pages/home0/home0', text: '生产单' },
       { pagePath: '/pages/home1/home1', text: '汇总报表' },
+      { pagePath: '/pages/ai-hub/ai-hub', text: 'AI' },
       { pagePath: '/pages/home2/home2', text: '基础资料' }
     ]
   },
@@ -25,7 +29,7 @@ Component({
     }
   },
   observers: {
-    // 选中 Tab 变化 → 滑块偏移（0/100/200），translateX(%) 相对滑块自身宽度，恰为 1/3 步长
+    // 选中 Tab 变化 → 滑块偏移（0/100/200/300），translateX(%) 相对滑块自身宽度，恰为一个 tab 格步长
     selected(selected) {
       this.setData({ sliderOffset: selected * 100 });
       // 首次进入时 animationReady 为 false，滑块无动画直接到位；
@@ -49,7 +53,7 @@ Component({
       // 已在目标宿主页：仅对齐主 swiper，不重复导航、不留下待消费的意图标记
       if (page && page.route === targetRoute) {
         if (page.data && typeof page.data.currentTab !== 'undefined') {
-          page.setData({ currentTab: index });
+          page.setData({ currentTab: tabMap.tabToSwiper(index) });
         }
         return;
       }

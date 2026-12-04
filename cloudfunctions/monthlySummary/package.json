@@ -2,7 +2,8 @@
   "name": "monthlySummary",
   "version": "1.0.0",
   "dependencies": {
-    "wx-server-sdk": "latest",
-    "exceljs": "^4.4.0"
+    "exceljs": "^4.4.0",
+    "pdfmake": "^0.2.16",
+    "wx-server-sdk": "latest"
   }
 }

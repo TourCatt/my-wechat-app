@@ -1,6 +1,14 @@
-.topbar{display:flex;justify-content:space-between;align-items:center;margin-bottom:26rpx}
-.page-title{font-size:34rpx;font-weight:600;margin-top:8rpx;color:#5D4037}
-.draft{font-size:26rpx;color:#B85C19;background:#FDF3EB;padding:10rpx 16rpx;border-radius:20rpx}
+/* 自定义导航栏（navigationStyle:custom）：固定在顶部，含返回箭头/标题/保存草稿 */
+/* 配色必须对齐全局原生导航（app.json：#D06E28 白字），否则状态栏白字在白底上不可见 */
+.custom-nav{position:fixed;left:0;right:0;top:0;z-index:999;background:#D06E28;box-shadow:0 2rpx 8rpx rgba(0,0,0,0.08)}
+.nav-inner{display:flex;align-items:center;position:relative;padding-left:20rpx}
+.nav-back{width:64rpx;height:64rpx;display:flex;align-items:center;justify-content:center;border-radius:50%}
+.nav-back-arrow{width:20rpx;height:20rpx;border-left:4rpx solid #FFFFFF;border-bottom:4rpx solid #FFFFFF;transform:rotate(45deg);margin-left:8rpx}
+.nav-back-hover{background:rgba(255,255,255,0.18)}
+/* 标题必须是弹性项（在返回箭头与保存草稿之间居中）：改成绝对定位全屏居中会与右侧按钮重叠 */
+.nav-title{flex:1;min-width:0;text-align:center;font-size:34rpx;font-weight:600;color:#FFFFFF;pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 8rpx}
+.nav-draft{flex-shrink:0;font-size:26rpx;color:#B85C19;background:#FDF3EB;padding:10rpx 22rpx;border-radius:24rpx}
+.nav-draft-hover{opacity:0.65}
 
 .steps{display:flex;align-items:center;margin:10rpx 12rpx 30rpx}
 .step{color:#666666;text-align:center;min-width:96rpx}
@@ -27,19 +35,25 @@
 .photo-header .card-subtitle{margin-bottom:24rpx}
 .total-badge{height:60rpx;line-height:60rpx;padding:0 16rpx;border-radius:14rpx;background:#FDF3EB;color:#B85C19;font-size:26rpx;white-space:nowrap}
 
-.item-row{display:flex;align-items:flex-start;padding:18rpx 0;border-top:1rpx solid var(--border-color);gap:12rpx}
-.item-number{width:46rpx;height:46rpx;border-radius:50%;background:#FFF1F0;color:#D9363E;text-align:center;line-height:46rpx;font-size:26rpx;flex-shrink:0;margin-top:14rpx}
-.item-fields{flex:1;display:grid;grid-template-columns:1fr 1fr;gap:12rpx}
-.item-picker,.item-input{min-height:80rpx;box-sizing:border-box;background:var(--bg-secondary);border:1rpx solid var(--border-color);border-radius:12rpx;padding:18rpx 24rpx;padding-left:24rpx;padding-right:24rpx;font-size:30rpx;color:var(--text-primary);line-height:1.5;width:100%}
-.quantity-input{grid-column:1/2}
-
-.delete-item{margin:0;color:#D9363E;background:#FFF1F0;border-radius:12rpx;font-size:26rpx;padding:0 14rpx;height:72rpx;line-height:72rpx;flex-shrink:0;border:none}
+/* 产品明细行：序号/类型/颜色/数量/删除 单行排布；固定宽度+shrink:0 防止列被挤压换行 */
+.item-row{display:flex;align-items:center;padding:16rpx 0;border-top:1rpx solid var(--border-color);gap:12rpx}
+.item-number{width:44rpx;height:44rpx;border-radius:50%;background:#FFF1F0;color:#D9363E;text-align:center;line-height:44rpx;font-size:24rpx;flex-shrink:0}
+.item-garment,.item-color,.item-qty,.item-custom{min-height:80rpx;box-sizing:border-box;background:var(--bg-secondary);border:1rpx solid var(--border-color);border-radius:12rpx;padding:18rpx 20rpx;font-size:30rpx;color:var(--text-primary);line-height:1.5}
+.item-garment{width:120rpx;flex-shrink:0}
+.item-color{flex:1;min-width:80rpx}
+.item-qty{width:130rpx;flex-shrink:0;text-align:center}
+.item-custom{width:100%;margin-top:12rpx}
+/* 删除/识图必须用 view 而非 button：button 组件在 flex 行内会吞噬剩余宽度，把颜色输入挤瘪 */
+.item-delete{width:92rpx;height:80rpx;line-height:80rpx;text-align:center;color:#D9363E;background:#FFF1F0;border-radius:12rpx;font-size:26rpx;flex-shrink:0;box-sizing:border-box}
+.item-delete-hover{opacity:0.65}
+.item-hint{margin:8rpx 0 0 56rpx;font-size:26rpx;color:var(--text-muted);line-height:1.4}
 .add-item{margin:16rpx 0 0;color:#B85C19;background:#FDF3EB;border:1rpx dashed var(--primary-color);border-radius:14rpx;font-size:28rpx}
 
 .total-line{display:flex;justify-content:space-between;align-items:center;margin-top:20rpx;padding-top:20rpx;border-top:1rpx solid var(--border-color);font-size:30rpx;font-weight:600;color:var(--text-primary)}
 .total-line text:last-child{color:#B85C19;font-size:32rpx}
 
-.ocr-btn{margin:0;height:72rpx;line-height:72rpx;padding:0 18rpx;font-size:28rpx;color:#B85C19;background:#FDF3EB;border-radius:12rpx;white-space:nowrap;border:none}
+.ocr-btn{height:72rpx;line-height:72rpx;padding:0 18rpx;font-size:28rpx;color:#B85C19;background:#FDF3EB;border-radius:12rpx;white-space:nowrap;flex-shrink:0}
+.ocr-btn-hover{opacity:0.65}
 .photo-grid{display:flex;flex-wrap:wrap;gap:16rpx}
 .photo,.upload{width:142rpx;height:142rpx;border-radius:16rpx;overflow:hidden}
 .photo{position:relative}
@@ -61,7 +75,7 @@
 .size-summary{margin-top:16rpx;padding:14rpx 16rpx;background:#FDF3EB;border-radius:10rpx;font-size:26rpx;color:#B85C19;line-height:1.5}
 
 /* 行内尺码配置块 */
-.item-size-block{margin:0 0 18rpx 50rpx}
+.item-size-block{margin:0 0 18rpx 56rpx}
 .add-size-btn{padding:16rpx;text-align:center;font-size:28rpx;color:#B85C19;background:#FDF3EB;border:1rpx dashed var(--primary-color);border-radius:12rpx}
 .add-size-btn:active{background:#F3D7C1}
 .size-config-block{background:var(--bg-secondary);border:1rpx solid var(--border-color);border-radius:12rpx;padding:16rpx}
@@ -78,7 +92,6 @@
 .size-qty-warning{margin-top:12rpx;padding:10rpx 14rpx;background:#FFF7E6;border:1rpx solid #FFE7BA;border-radius:8rpx;font-size:26rpx;color:#C46A00;line-height:1.5}
 .size-qty-ok{margin-top:12rpx;padding:10rpx 14rpx;background:#F6FFED;border:1rpx solid #B7EB8F;border-radius:8rpx;font-size:26rpx;color:#389E0D;line-height:1.5}
 .size-sum-row{margin-top:12rpx;font-size:28rpx;color:var(--text-muted);font-weight:500}
-.qty-hint{margin-top:6rpx;grid-column:1/2;font-size:26rpx;color:var(--text-muted);line-height:1.4}
 
 /* 尺码配置弹窗 */
 .modal-mask{position:fixed;z-index:999;inset:0;width:100vw;height:100vh;background:rgba(0,0,0,0.5)}
@@ -87,3 +100,16 @@
 .modal-title{font-size:34rpx;font-weight:700;color:var(--text-primary)}
 .close{font-size:36rpx;color:var(--text-muted);font-weight:300;line-height:32rpx;padding:16rpx 20rpx;margin-right:-10rpx}
 .modal-save{margin-top:20rpx;background:var(--primary-color);color:#FFFFFF;border:none;border-radius:12rpx;font-size:30rpx;font-weight:500;padding:0 32rpx;height:80rpx;line-height:80rpx;width:100%;box-sizing:border-box}
+
+/* 款号查重 */
+.style-no-row{display:flex;align-items:center;gap:12rpx}
+.style-no-input{flex:1;min-width:0}
+.dup-check-btn-group{display:flex;align-items:center;background:#FDF3EB;border:1rpx solid #E8833A;border-radius:12rpx;overflow:hidden;flex-shrink:0;height:72rpx}
+.dup-check-btn,.dup-range-toggle{padding:0 12rpx;font-size:26rpx;color:#B85C19;line-height:72rpx;text-align:center}
+.dup-check-btn{min-width:64rpx}
+.dup-range-toggle{min-width:48rpx;font-weight:600}
+.dup-separator{width:1rpx;height:32rpx;background:#E8833A}
+.dup-warning{margin-top:12rpx;padding:14rpx 16rpx;background:#FFF7E6;border:1rpx solid #FFE7BA;border-radius:10rpx;font-size:26rpx;color:#C46A00;line-height:1.6}
+.dup-warning-item{padding:4rpx 0}
+/* 款号歧义/手写字符常驻人工核对提示（不阻断保存） */
+.style-hint{margin-top:12rpx;padding:12rpx 16rpx;background:#FFF7E6;border:1rpx solid #FFE7BA;border-radius:10rpx;font-size:26rpx;color:#C46A00;line-height:1.5}

@@ -1,5 +1,7 @@
 const app = getApp();
 const dbUtils = require('../../数据库工具类');
+// AI 模型设置（⚙ 菜单）：拉取 aiService 可用模型列表、保存本机选择
+const ocrAi = require('../../utils/ocr-ai.js');
 
 Component({
   options: {
@@ -12,6 +14,7 @@ Component({
     currentTab: 0,
     companies: [], workers: [], templates: [],
     showEditor: false, editorClosing: false, editorTitle: '', editingId: '',
+    showSettings: false, settingsClosing: false,
     form: { name: '', contact: '', phone: '', hireDate: '', templateName: '', processes: [], processDraft: '' },
     // Tab 底部指示条位置（px，由 measureTabs 计算，宽度跟随文字自适应）
     indicatorLeft: 0, indicatorWidth: 0, indicatorReady: false,
@@ -56,6 +59,19 @@ Component({
     }
   },
 
+  pageLifetimes: {
+    // 所在页面显示（含从子页面返回、switchTab）时：有"基础资料已变更"标志就强制刷新
+    show() {
+      if (!this.properties.active) return;
+      try {
+        if (wx.getStorageSync('needRefreshMaster')) {
+          wx.removeStorageSync('needRefreshMaster');
+          // 非强制：宿主 onShow 刚刷新过时节流自动去重；宿主漏刷时兜底重拉
+          this.refresh(false);
+        }
+      } catch (e) { /* 存储异常不阻断展示 */ }
+    }
+  },
   observers: {
     // 滑动/点击切换进入本 Tab 时加载数据
     active(v) {
@@ -162,8 +178,18 @@ Component({
       };
       this.setData({
         companies: (companies || []).map(x => ({ ...x, searchText: x.name, monthKey: monthOf(x.createdAt) })),
-        workers: (workers || []).map(x => ({ ...x, hireDateText: dbUtils.formatDate(x.hireDate), searchText: x.name, monthKey: monthOf(x.hireDate) })),
-        templates: (templates || []).map(x => ({ ...x, searchText: x.templateName, monthKey: monthOf(x.createdAt) }))
+        workers: (workers || []).map(x => ({ ...x, nameChar: (String(x.name || '').trim()[0] || '工'), hireDateText: dbUtils.formatDate(x.hireDate), searchText: x.name, monthKey: monthOf(x.hireDate) })),
+        templates: (templates || []).map(x => ({
+          ...x,
+          searchText: x.templateName,
+          monthKey: monthOf(x.createdAt),
+          // 预处理工序显示数据：WXML 不支持 String/Object 等全局构造函数，
+          // 所以提前计算好 _displayName（显示名称）和 _isTime（是否计时）
+          _displayProcesses: (x.processes || []).map((p, idx) => {
+            if (typeof p === 'string') return { _displayName: p, _isTime: false, _k: idx };
+            return { _displayName: p.name, _isTime: p.type === 'time', _k: idx };
+          })
+        }))
       }, () => {
         this._applySearch();
         if (this._pendingCreate) { this._pendingCreate = false; this.openCreate(); }
@@ -219,21 +245,44 @@ Component({
     },
 
     openCreate() {
+      this._procSeq = 0; // 工序行 wx:key 计数器
       const titles = ['新建合作公司', '新建工人', '新建工序模板'];
       this.setData({
         showEditor: true, editorClosing: false, editingId: '', editorTitle: titles[this.data.currentTab],
         form: { name: '', contact: '', phone: '', hireDate: dbUtils.formatDate(new Date()), templateName: '', processes: [], processDraft: '' }
       });
     },
-    openEdit(e) {
+    async openEdit(e) {
       const id = e.currentTarget.dataset.id;
-      const item = [this.data.companies, this.data.workers, this.data.templates][this.data.currentTab].find(x => x._id === id);
+      let item = [this.data.companies, this.data.workers, this.data.templates][this.data.currentTab].find(x => x._id === id);
       if (!item) return;
+      // 绕过 60s 内存缓存，从数据库重新拉取该记录的最新版本（含 _version）
+      // 确保编辑时携带的版本号不会被乐观锁拦截
+      try {
+        const db = app.globalData.db || wx.cloud.database();
+        const collections = ['companies', 'workers', 'template_library'];
+        const snap = await db.collection(collections[this.data.currentTab]).doc(id).get();
+        if (snap && snap.data) {
+          item = snap.data;
+        }
+      } catch (e) {
+        console.warn('[openEdit] 获取最新数据失败，使用缓存版本:', e);
+        // 获取失败时继续使用缓存数据，不阻塞编辑
+      }
       const titles = ['编辑合作公司', '编辑工人', '编辑工序模板'];
       let form;
       if (this.data.currentTab === 0) form = { name: item.name, contact: item.contact || '', phone: item.phone || '' };
       else if (this.data.currentTab === 1) form = { name: item.name, hireDate: dbUtils.formatDate(item.hireDate) };
-      else form = { templateName: item.templateName, processes: Array.isArray(item.processes) ? [...item.processes] : [], processDraft: '' };
+      else {
+        const raw = Array.isArray(item.processes) ? item.processes : [];
+        // 兼容旧数据：将 string[] 升级为对象格式；_k 供 wx:key 使用（存库前在 save() 中剥离）
+        const processes = raw.map((p, idx) => {
+          if (typeof p === 'string') return { name: p, type: 'piece', _k: idx };
+          return { name: p.name, type: p.type || 'piece', _k: idx };
+        });
+        this._procSeq = processes.length;
+        form = { templateName: item.templateName, processes, processDraft: '' };
+      }
       this.editingVersion = Number(item._version || 0);
       this.setData({ showEditor: true, editorClosing: false, editingId: id, editorTitle: titles[this.data.currentTab], form });
     },
@@ -245,6 +294,32 @@ Component({
         this.setData({ showEditor: false, editorClosing: false, editingId: '' });
       }, 220);
     },
+
+    // ── 设置菜单（⚙）：撤销记录入口 ──
+    openSettings() {
+      this.setData({ showSettings: true, settingsClosing: false });
+    },
+    closeSettings() {
+      if (this.data.settingsClosing) return;
+      this.setData({ settingsClosing: true });
+      setTimeout(() => {
+        this.setData({ showSettings: false, settingsClosing: false });
+      }, 220);
+    },
+    openRevokeLogs() {
+      this.setData({ showSettings: false, settingsClosing: false });
+      wx.navigateTo({ url: '/pages/revoke-logs/revoke-logs' });
+    },
+    openPrintGuide() {
+      this.setData({ showSettings: false, settingsClosing: false });
+      wx.navigateTo({ url: '/pages/print-guide/print-guide' });
+    },
+    // ── 设置菜单：AI 助手（已是第 4 个 tab，用 switchTab 跳转）──
+    openAiHub() {
+      this.setData({ showSettings: false, settingsClosing: false });
+      ocrAi.refreshAiConfig(); // 预热配置缓存（AI tab onShow 会再拉一次最新）
+      wx.switchTab({ url: '/pages/ai-hub/ai-hub' });
+    },
     inputForm(e) { this.setData({ [`form.${e.currentTarget.dataset.key}`]: e.detail.value }); },
     // 阻止事件冒泡（弹窗内容区使用，避免点击输入框时冒泡到遮罩触发关闭）
     stopPropagation() {},
@@ -253,8 +328,18 @@ Component({
       const name = (this.data.form.processDraft || '').trim();
       if (!name) { wx.showToast({ title: '请输入工序名称', icon: 'none' }); return; }
       const processes = Array.isArray(this.data.form.processes) ? this.data.form.processes : [];
-      if (processes.includes(name)) { wx.showToast({ title: '该工序已添加', icon: 'none' }); return; }
-      this.setData({ 'form.processes': [...processes, name], 'form.processDraft': '' });
+      if (processes.some(p => (typeof p === 'object' ? p.name : p) === name)) { wx.showToast({ title: '该工序已添加', icon: 'none' }); return; }
+      this._procSeq = (this._procSeq || 0) + 1;
+      this.setData({ 'form.processes': [...processes, { name, type: 'piece', _k: this._procSeq }], 'form.processDraft': '' });
+    },
+    // 切换工序类型：计件/计时
+    switchProcessType(e) {
+      const index = Number(e.currentTarget.dataset.index);
+      const processes = [...this.data.form.processes];
+      const proc = { ...processes[index] };
+      proc.type = proc.type === 'time' ? 'piece' : 'time';
+      processes[index] = proc;
+      this.setData({ 'form.processes': processes });
     },
     removeProcess(e) {
       const index = Number(e.currentTarget.dataset.index);
@@ -291,7 +376,9 @@ Component({
             // 先关 loading 再弹 toast：两者共用原生实例，hideLoading 会把 toast 一起关掉
             wx.hideLoading();
             wx.showToast({ title: '删除成功' });
+            dbUtils.notifyDataChanged('master');
             await this.loadAll(true);
+            try { wx.removeStorageSync('needRefreshMaster'); } catch (e) {}
           } catch (err) {
             wx.hideLoading();
             console.error('[master-data] 删除失败', err);
@@ -322,7 +409,10 @@ Component({
         // 编辑时若 hireDate 为空，不更新该字段，保留数据库原始值
       } else {
         if (!f.templateName || !f.templateName.trim()) return toast('请输入模板名称');
-        const processes = Array.isArray(f.processes) ? [...f.processes] : [];
+        // 剥掉 _k（wx:key 专用字段）再存库，避免污染 template_library
+        const processes = (Array.isArray(f.processes) ? f.processes : []).map(p => (
+          typeof p === 'string' ? { name: p, type: 'piece' } : { name: p.name, type: p.type || 'piece' }
+        ));
         if (!processes.length) return toast('请至少添加一道工序');
         collection = 'template_library'; data = { templateName: f.templateName.trim(), processes };
       }
@@ -341,7 +431,11 @@ Component({
         this.editingVersion = 0;
         wx.hideLoading();
         wx.showToast({ title: isEdit ? '修改成功' : '创建成功' });
+        dbUtils.notifyDataChanged('master');
         await this.loadAll(true);
+        // 当前组件已刷新，撤掉 master 标志，避免下次进入重复刷新；
+        // 首页/报表的标志保留，等切到对应页时由其自行刷新
+        try { wx.removeStorageSync('needRefreshMaster'); } catch (e) {}
       } catch (e) {
         wx.hideLoading();
         console.error('[master-data] 保存失败', e);

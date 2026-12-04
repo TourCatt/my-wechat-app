@@ -2,14 +2,46 @@
   "description": "工厂计件工资管理小程序",
   "packOptions": {
     "ignore": [
-      { "type": "folder", "value": "cloudfunctions" },
-      { "type": "file", "value": "README.md" },
-      { "type": "file", "value": "数据库权限检查报告.md" },
-      { "type": "file", "value": "UI与数据库全面优化报告.md" },
-      { "type": "file", "value": "security_rules.json" },
-      { "type": "folder", "value": "scripts" },
-      { "type": "folder", "value": "_deprecated" },
-      { "type": "folder", "value": ".zcode" }
+      {
+        "type": "folder",
+        "value": "cloudfunctions"
+      },
+      {
+        "type": "file",
+        "value": "README.md"
+      },
+      {
+        "type": "file",
+        "value": "数据库权限检查报告.md"
+      },
+      {
+        "type": "file",
+        "value": "UI与数据库全面优化报告.md"
+      },
+      {
+        "type": "file",
+        "value": "security_rules.json"
+      },
+      {
+        "type": "folder",
+        "value": "scripts"
+      },
+      {
+        "type": "folder",
+        "value": "_deprecated"
+      },
+      {
+        "type": "folder",
+        "value": ".zcode"
+      },
+      {
+        "type": "file",
+        "value": "timer_bug.png"
+      },
+      {
+        "type": "file",
+        "value": "user_question.png"
+      }
     ],
     "include": []
   },
@@ -47,5 +79,6 @@
   "cloudfunctionRoot": "cloudfunctions/",
   "simulatorPluginLibVersion": {},
   "editorSetting": {},
-  "cloud": true
+  "cloud": true,
+  "cloudfunctionTemplateRoot": "cloudfunctionTemplate/"
 }

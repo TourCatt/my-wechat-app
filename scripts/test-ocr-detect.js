@@ -6,13 +6,17 @@ const path = require('path');
 const vm = require('vm');
 
 const src = fs.readFileSync(path.join(__dirname, '..', 'pages', 'ocr-extract', 'ocr-extract.js'), 'utf8');
-// 页面顶部 require 校验模块：vm 沙箱需要提供 require（仅放行 utils/validate.js）
+// 页面顶部 require 校验模块：vm 沙箱需要提供 require（仅放行 utils/ 下的纯模块）
 const validateModule = require('../utils/validate.js');
+const imageProcessModule = require('../utils/image-process.js');
+const ocrAiModule = require('../utils/ocr-ai.js');
 const sandbox = {
   Page: obj => { sandbox.__page = obj; },
   wx: {},
   require: m => {
     if (m.indexOf('validate') >= 0) return validateModule;
+    if (m.indexOf('image-process') >= 0) return imageProcessModule;
+    if (m.indexOf('ocr-ai') >= 0) return ocrAiModule;
     throw new Error('test sandbox: 未预期的 require ' + m);
   },
   console: { log: () => {}, warn: (...a) => console.warn(...a), error: (...a) => console.error(...a) }
@@ -201,10 +205,10 @@ console.log('T13 颜色继承');
   check('黑色 S=50 M=30', !!bk && names(bk.entries).join(',') === 'S=50,M=30', bk ? names(bk.entries).join(',') : '无黑色组');
 }
 
-// ============ T14 颜色组上限 ============
+// ============ T14 颜色组上限（B0823-20 起为 8） ============
 console.log('T14 颜色组上限');
 {
-  const colors = ['红色', '蓝色', '绿色', '黄色', '紫色', '灰色', '棕色'];
+  const colors = ['红色', '蓝色', '绿色', '黄色', '紫色', '灰色', '棕色', '咖啡', '米色', '粉色'];
   const blocks = [];
   colors.forEach((c, i) => {
     blocks.push(blk(c, 4, 10 + i * 4, 4, 2));
@@ -213,9 +217,9 @@ console.log('T14 颜色组上限');
   });
   const d = api.detectSizes(blocks);
   const named = (d.groups || []).filter(g => g.name);
-  check('命名颜色组不超过 6', named.length === 6, JSON.stringify(named.map(g => g.name)));
+  check('命名颜色组不超过 8', named.length === 8, JSON.stringify(named.map(g => g.name)));
   const un = groupOf(d, '');
-  check('第 7 色归未分色', !!un && names(un.entries).includes('S=5'), un ? names(un.entries).join(',') : '无未分色组');
+  check('第 9/10 色归未分色', !!un && names(un.entries).includes('S=5'), un ? names(un.entries).join(',') : '无未分色组');
 }
 
 // ============ T15 颜色词判定边界 ============
@@ -385,6 +389,131 @@ console.log('T21 小计文字+合计行全漏识 → 右缘列界路径仍推导
   const br = groupOf(d, '棕色');
   check('右缘路径收集后推导 2XL=5', !!br && names(br.entries).join(',') === 'S=7,M=23,L=26,XL=17,2XL=5', br ? names(br.entries).join(',') : '');
   check('配对日志含右缘列界兜底命中', (d.debug || []).some(s => s.includes('兜底命中') && s.includes('右缘列界')), JSON.stringify(d.debug));
+}
+
+// ============ T22 B0823-20：颜色词表扩充（玫红/咖啡/金色/银色 等此前全部识别不出） ============
+console.log('T22 颜色词表扩充');
+{
+  const cases = [
+    ['玫红色', '玫红色'], ['咖啡', '咖啡色'], ['咖啡色', '咖啡色'], ['金色', '金色'], ['银色', '银色'],
+    ['大红', '大红色'], ['大红色', '大红色'], ['粉红', '粉红色'], ['麻灰', '麻灰色'], ['青色', '青色'],
+    ['青', '青色'], ['雾霾蓝', '雾霾蓝色'], ['藕粉', '藕粉色'], ['豆沙', '豆沙色'], ['香槟色', '香槟色'],
+    ['红酒', ''], ['厘米', ''], ['青春', ''], ['金额', '']
+  ];
+  let bad = [];
+  cases.forEach(([inp, want]) => {
+    const got = api.detectColorToken(inp);
+    if (got !== want) bad.push(inp + '→' + got + '(want ' + want + ')');
+  });
+  check('扩充词与负例全部通过', bad.length === 0, bad.join('; '));
+}
+
+// ============ T23 B0823-20：颜色词与数量单位粘连成一块（"黑色100件"） ============
+console.log('T23 颜色+数量单位粘连');
+{
+  const cases = [['黑色100件', '黑色'], ['白色2双', '白色'], ['米色3条', '米色'], ['黑S', '黑色'], ['黑100', '黑色'], ['玫红50件', '玫红色']];
+  let bad = [];
+  cases.forEach(([inp, want]) => {
+    const got = api.detectColorToken(inp);
+    if (got !== want) bad.push(inp + '→' + got + '(want ' + want + ')');
+  });
+  check('粘连 token 全部识别', bad.length === 0, bad.join('; '));
+}
+
+// ============ T24 B0823-20：颜色继承窗口 6%→10%（拍照稍远行距拉大不再断组） ============
+console.log('T24 颜色继承窗口放宽');
+{
+  // 颜色行 bottom=12，数量行 top=19（距 7%：旧 6% 断开、现继承）
+  const blocks1 = [blk('黑色', 4, 10, 4, 2), blk('50', 26, 19, 3, 2)];
+  const c1 = api.assignLineColors(api.buildLines(blocks1));
+  check('距 7% 的数量行继承颜色', c1[c1.length - 1] === '黑色', JSON.stringify(c1));
+  // 数量行 top=23（距 11%）→ 不继承
+  const blocks2 = [blk('黑色', 4, 10, 4, 2), blk('50', 26, 23, 3, 2)];
+  const c2 = api.assignLineColors(api.buildLines(blocks2));
+  check('距 11% 的数量行不继承', c2[c2.length - 1] === '', JSON.stringify(c2));
+}
+
+// ============ T25 B0823-20：颜色诊断日志（远程排查"多颜色只识别一个"） ============
+console.log('T25 颜色诊断日志');
+{
+  const blocks = [
+    blk('黑色', 4, 10, 4, 2), blk('S', 12, 10, 3, 2), blk('50', 18, 10, 3, 2),
+    blk('白色', 4, 14, 4, 2), blk('S', 12, 14, 3, 2), blk('30', 18, 14, 3, 2),
+    blk('藕红色', 4, 18, 4, 2), blk('S', 12, 18, 3, 2), blk('20', 18, 18, 3, 2)
+  ];
+  const d = api.detectSizes(blocks);
+  check('日志含颜色识别汇总', (d.debug || []).some(s => s.includes('颜色识别') && s.includes('黑色×') && s.includes('白色×')), JSON.stringify(d.debug));
+  check('未入词表颜色词被记录', (d.debug || []).some(s => s.includes('疑似颜色词未入词表') && s.includes('藕红色')), JSON.stringify(d.debug));
+  const bk = groupOf(d, '黑色'), wh = groupOf(d, '白色');
+  check('黑色白色各自成组', !!bk && !!wh && names(bk.entries).join(',') === 'S=50' && names(wh.entries).join(',') === 'S=30',
+    [bk && names(bk.entries), wh && names(wh.entries)].join(' | '));
+}
+
+// ============ T26 B0823-21：款号不被拆成"尺码=数量"（真机事故：L2197 → L=2197件） ============
+console.log('T26 款号不拆成尺码数量');
+{
+  check('parseLineSizes("L2197") 为空', api.parseLineSizes('L2197').length === 0, names(api.parseLineSizes('L2197')).join(','));
+  check('S100 仍拆出 S=100', names(api.parseLineSizes('S100')).join(',') === 'S=100', names(api.parseLineSizes('S100')).join(','));
+  check('M码200 仍拆出 M=200', names(api.parseLineSizes('M码200')).join(',') === 'M=200', names(api.parseLineSizes('M码200')).join(','));
+  const blocks = [
+    blk('款号', 4, 8, 4, 2), blk('L2197', 12, 8, 6, 2),
+    blk('S', 20, 12, 3, 2), blk('50', 26, 12, 3, 2), blk('M', 34, 12, 3, 2), blk('30', 40, 12, 3, 2)
+  ];
+  const d = api.detectSizes(blocks);
+  const g = groupOf(d, '') || { entries: [] };
+  check('块级 L2197 不产生 L=2197 条目', !g.entries.some(e => e.name === 'L' || e.qty === 2197), names(g.entries).join(','));
+  check('同行 S=50 M=30 正常配对', names(g.entries).join(',') === 'S=50,M=30', names(g.entries).join(','));
+}
+
+// ============ T27 B0823-21：竖排整列大块不吞并/不并入行聚类（真机：左侧尺码竖列高41%） ============
+console.log('T27 竖排大块行聚类隔离');
+{
+  const blocks = [
+    blk('L|XL 2XL 3XL 4XL 5XL 6XL', 9.5, 20, 8, 41),
+    blk('57', 2.5, 24, 3, 2), blk('63', 2.5, 40, 3, 2), blk('74', 2.5, 68, 3, 2)
+  ];
+  const lines = api.buildLines(blocks);
+  check('4 个块各自成行（大块双向隔离）', lines.length === 4, JSON.stringify(lines.map(l => l.blocks.length)));
+  check('竖排大块自成一行', lines.some(l => l.blocks.length === 1 && l.blocks[0].height === 41), JSON.stringify(lines.map(l => l.blocks.map(b => b.text))));
+}
+
+// ============ T28 B0823-21：图例多色行不作颜色归属（真机：棕色被绿色吞掉） ============
+console.log('T28 图例多色行不归属');
+{
+  const blocks = [
+    blk('颜色', 40, 6, 4, 2), blk('绿色', 50, 6, 4, 2), blk('棕色', 58, 6, 4, 2),
+    blk('S', 12, 12, 3, 2), blk('50', 18, 12, 3, 2), blk('M', 26, 12, 3, 2), blk('30', 32, 12, 3, 2)
+  ];
+  const colors = api.assignLineColors(api.buildLines(blocks));
+  check('图例行（绿+棕同行）不设颜色', colors[0] === '', JSON.stringify(colors));
+  const d = api.detectSizes(blocks);
+  check('不产生绿色/棕色误组', !groupOf(d, '绿色') && !groupOf(d, '棕色'), JSON.stringify((d.groups || []).map(g => g.name)));
+  const g = groupOf(d, '') || { entries: [] };
+  check('尺码正常配对 S=50 M=30', names(g.entries).join(',') === 'S=50,M=30', names(g.entries).join(','));
+}
+
+// ============ T29 B0823-22：竖排大块不冒充表头（真机：竖列被当表头扫出 329% 荒谬日志） ============
+console.log('T29 竖排大块不作表头');
+{
+  const blocks = [
+    blk('L|XL 2XL 3XL 4XL 5XL 6XL', 9.5, 20, 5.7, 41),
+    blk('100', 12, 30, 4, 2)
+  ];
+  const d = api.detectSizes(blocks);
+  const g = groupOf(d, '') || { entries: [] };
+  check('竖列下的数字不被配成 L=100', !g.entries.some(e => e.name === 'L'), names(g.entries).join(','));
+  check('竖列尺码进待配对而非明细', (g.pendingSizes || []).indexOf('L') >= 0, JSON.stringify(g.pendingSizes));
+}
+
+// ============ T30 B0823-22：图例多色行的颜色诊断提示 ============
+console.log('T30 图例多色行诊断提示');
+{
+  const blocks = [
+    blk('颜色', 40, 6, 5.7, 2), blk('绿色', 50, 6, 5.2, 2), blk('棕色', 58, 6, 5, 2),
+    blk('S', 12, 12, 3, 2), blk('50', 18, 12, 3, 2), blk('M', 26, 12, 3, 2), blk('30', 32, 12, 3, 2)
+  ];
+  const d = api.detectSizes(blocks);
+  check('日志提示图例多色行需手动建组', (d.debug || []).some(s => s.includes('图例') && s.includes('＋添加颜色')), JSON.stringify(d.debug));
 }
 
 console.log('');

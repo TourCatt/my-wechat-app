@@ -99,3 +99,14 @@
 .input{background:var(--bg-secondary);border:1rpx solid var(--border-color);border-radius:var(--radius-button);padding:20rpx 28rpx;padding-left:28rpx;padding-right:28rpx;font-size:30rpx;color:var(--text-primary);box-sizing:border-box;line-height:1.5;min-height:80rpx;width:100%}
 .hint-tip{margin-top:8rpx;padding:12rpx 16rpx;background:#FDF3EB;border-radius:10rpx;font-size:26rpx;color:#B85C19;line-height:1.5}
 .modal-save{margin-top:12rpx;background:#E8833A;color:#fff;border:none;border-radius:12rpx;font-size:30rpx;width:100%;box-sizing:border-box;height:80rpx;line-height:80rpx}
+
+/* ===== 计时记录卡片 ===== */
+.time-record-card{padding:24rpx;margin-bottom:14rpx;border-left:6rpx solid #1E88E5}
+.time-record-row{display:flex;justify-content:space-between;align-items:flex-start}
+.time-record-left{flex:1;min-width:0}
+.time-record-worker{font-size:29rpx;font-weight:700;color:#5D4037;margin-bottom:6rpx}
+.time-record-detail{font-size:26rpx;color:#666;line-height:1.5}
+.time-record-date{font-size:24rpx;color:#999;margin-top:4rpx}
+.time-record-remark{font-size:24rpx;color:#666;margin-top:4rpx;background:#FDF3EB;padding:4rpx 10rpx;border-radius:6rpx;display:inline-block}
+.time-record-right{flex-shrink:0;margin-left:16rpx}
+.time-record-amount{font-size:34rpx;font-weight:700;color:#1E88E5}

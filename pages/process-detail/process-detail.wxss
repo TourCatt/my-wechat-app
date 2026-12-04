@@ -93,3 +93,29 @@
 
 /* 提示 */
 .hint-tip{margin-top:8rpx;padding:12rpx 16rpx;background:#FDF3EB;border-radius:10rpx;font-size:26rpx;color:#B85C19;line-height:1.5}
+.nosize-hint{margin-top:4rpx;padding:14rpx 16rpx;background:#FDF3EB;border:1rpx solid #F0D9C2;border-radius:10rpx;font-size:26rpx;color:#B85C19;line-height:1.6}
+
+/* 未选颜色：颜色框红色描边 + 更醒目的提示条（防止件数框灰着被误以为是 bug） */
+.modal .input-warn{border:2rpx solid #E0683C !important}
+.color-warn{margin-top:12rpx;padding:16rpx 18rpx;background:#FDEBD8;border:1rpx solid #E8B98A;border-radius:10rpx;font-size:26rpx;color:#A8531A;line-height:1.6;font-weight:500}
+
+/* ===== 计时按钮 ===== */
+.time-btn{background:#1E88E5!important;color:#fff!important}
+.time-btn:active{opacity:.85}
+
+/* ===== 计件/计时模式切换 ===== */
+.mode-toggle{display:flex;border-radius:14rpx;background:#F5F0EB;padding:4rpx;margin-bottom:18rpx}
+.mode-btn{flex:1;text-align:center;padding:14rpx 0;border-radius:12rpx;font-size:30rpx;font-weight:600;color:#999;transition:all .2s}
+.mode-btn.active{background:#fff;color:#E8833A;box-shadow:0 2rpx 8rpx rgba(0,0,0,.08)}
+
+/* ===== 计时记录卡片 ===== */
+.time-record-card{border-left:6rpx solid #1E88E5;margin-bottom:20rpx}
+.time-avatar{background:#E3F2FD!important;color:#1E88E5!important}
+.time-amount-col{display:flex;flex-direction:column;align-items:flex-end;flex-shrink:0}
+.time-label{font-size:24rpx;color:#666;margin-bottom:4rpx}
+.time-amount{color:#1E88E5!important;font-size:32rpx}
+
+/* ===== 计时录入弹窗 ===== */
+.time-calc-preview{background:#F0F7FF;border-radius:12rpx;padding:16rpx 20rpx;margin-bottom:20rpx;text-align:center;font-size:28rpx;color:#5D4037}
+.time-calc-preview .calc-val{color:#1E88E5}
+.time-calc-preview .calc-highlight{color:#1E88E5;font-weight:700;font-size:34rpx}

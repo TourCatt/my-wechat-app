@@ -7,6 +7,9 @@ Page({
   data: {
     orderId: '', processName: '', records: [], workers: [], unitPrice: '', garmentOptions: GARMENTS,
     orderTotalQuantity: 0,  // 订单总件数（用于全局校验）
+    processType: 'piece',   // 'piece' | 'time' 当前工序的计费方式
+    // 计时记录（同一订单下所有计时记录，不限工序）
+    timeRecords: [],
     // 弹窗状态（新增/编辑共用）
     showModal: false,
     modalClosing: false,
@@ -16,8 +19,15 @@ Page({
     // 弹窗表单数据
     form: {
       workerId: '', workerName: '',
+      // 计件模式
       unitPrice: '',
       completedQuantity: '',
+      // 计时模式
+      hourlyRate: '',
+      hours: '',
+      date: '',
+      timeRemark: '',
+      // 通用
       garment: '上衣', garmentIndex: 0, customGarment: '',
       color: ''
     },
@@ -25,6 +35,9 @@ Page({
     colorList: [],
     colorSizeMap: {},
     currentColorConfig: null,
+    // 完成件数输入框：有尺码=只读(自动算)；无尺码(不分码)=手填本工人实际数
+    completedQtyReadonly: true,
+    nosizeHint: '',
     sizeList: [],
     sizePresets: {},
     sizeQuantities: {},
@@ -76,9 +89,11 @@ Page({
   async load() {
     try {
       const db = app.globalData.db || wx.cloud.database();
-      const [records, { workers }] = await Promise.all([
+      const [records, { workers }, timeRecordsRes] = await Promise.all([
         dbUtils.getAll(() => db.collection('work_details').where({ orderId: this.data.orderId, processName: this.data.processName, isRevoked: false })),
-        dbUtils.getMasterData()
+        dbUtils.getMasterData(),
+        // 加载该生产单下的所有计时记录
+        dbUtils.safeGet(() => dbUtils.getAll(() => db.collection('time_records').where({ orderId: this.data.orderId })))
       ]);
       const workerMap = Object.fromEntries(workers.map(x => [x._id, x.name]));
       // 记录每条工票的版本号，用于编辑时乐观锁
@@ -96,7 +111,16 @@ Page({
       }));
       // 重建已占用集合：编辑中的记录本身不占用（允许它继续持有或放弃自己的尺码）
       const occupiedMap = this.buildOccupiedMap(mapped, this.data.editingRecordId);
-      const patch = { records: mapped, workers, occupiedMap };
+      // 处理计时记录
+      const timeData = (timeRecordsRes && timeRecordsRes.data) || [];
+      const timeMapped = timeData.map(x => ({
+        ...x,
+        workerName: workerMap[x.workerId] || '未知工人',
+        amount: Number(x.amount || 0),
+        formattedAmount: formatMoney(Number(x.amount || 0)),
+        formattedHourlyRate: formatMoney(Number(x.hourlyRate || 0))
+      }));
+      const patch = { records: mapped, workers, occupiedMap, timeRecords: timeMapped };
       // 若弹窗正开着且有当前颜色配置，同步刷新尺码标签状态（占用后立即置灰）
       if (this.data.showModal && this.data.currentColorConfig && this.data.currentColorConfig.sizes) {
         patch.sizeTags = this.buildSizeTags(this.data.currentColorConfig.sizes, this.data.currentColorConfig.mode, this.data.sizeList, occupiedMap, this.data.form.color);
@@ -142,6 +166,8 @@ Page({
         configError: false,
         orderTotalQuantity: Number(order.totalQuantity) || items.reduce((s, i) => s + (Number(i.quantity) || 0), 0)
       });
+      // 读取当前工序的类型（计件/计时）
+      this.determineProcessType(order);
     } catch (e) {
       // 配置加载失败时置标记：数量校验/退出提醒依赖订单配置，此时不可给出误导性的"匹配/不匹配"结论
       this.setData({ configError: true });
@@ -150,6 +176,26 @@ Page({
   },
 
   inputPrice(e) { this.setData({ unitPrice: e.detail.value }); },
+
+  // 从订单模板快照中读取当前工序的计费类型
+  determineProcessType(order) {
+    const snapshot = order.templateSnapshot || [];
+    const proc = snapshot.find(p => {
+      const name = typeof p === 'string' ? p : p.name;
+      return name === this.data.processName;
+    });
+    const type = (proc && typeof proc === 'object' && proc.type === 'time') ? 'time' : 'piece';
+    this.setData({ processType: type });
+  },
+
+  // 手动切换计件/计时模式（管理员可覆盖模板默认）
+  switchProcessType() {
+    const newType = this.data.processType === 'piece' ? 'time' : 'piece';
+    this.setData({ processType: newType }, () => {
+      // 切换后关闭弹窗，重置表单，避免残留数据
+      if (this.data.showModal) this.closeModal();
+    });
+  },
 
   // 收集所有已分配给其他工人的「颜色+尺码」组合 -> 工人姓名；excludeId 为正在编辑的记录（其自身尺码不算占用）
   buildOccupiedMap(records, excludeId) {
@@ -163,6 +209,33 @@ Page({
       });
     });
     return map;
+  },
+
+  // 弹窗当前产品类型（"其他"时取自定义名）
+  _modalGarment() {
+    const f = this.data.form;
+    return f.garment === '其他' ? ((f.customGarment || '').trim() || '其他') : (f.garment || '其他');
+  },
+
+  // 统计某无尺码颜色已分配给（除 excludeId 外）工人的数量；只统计不分码(sizeDetails为空)的工票
+  _nosizeAssigned(garment, color, excludeId) {
+    let assigned = 0;
+    this.data.records.forEach(r => {
+      if (excludeId && r._id === excludeId) return;
+      if (r.sizeDetails) return;
+      if ((r.garment || '') !== garment) return;
+      if (String(r.color || '').trim() !== String(color || '').trim()) return;
+      assigned += Number(r.completedQuantity) || 0;
+    });
+    return assigned;
+  },
+
+  // 生成无尺码颜色的提示文案（总数/其他工人已分配/本工人最多可填）
+  _buildNosizeHint(config, garment, color, excludeId) {
+    if (!config || !config.totalQuantity) return '';
+    const assigned = this._nosizeAssigned(garment, color, excludeId);
+    const remain = Math.max(config.totalQuantity - assigned, 0);
+    return `该颜色共 ${config.totalQuantity} 件，其他工人已分配 ${assigned} 件，本工人最多可填 ${remain} 件`;
   },
 
   // 根据当前选中状态与占用集合，生成尺码标签渲染数据
@@ -194,7 +267,8 @@ Page({
     wx.showModal({ title: '新建工人', editable: true, placeholderText: '请输入工人姓名', confirmText: '创建', success: async r => {
       const name = (r.content || '').trim();
       if (!r.confirm || !name) return;
-      try { await dbUtils.addDocument('workers', { name, jobNumber: '', hireDate: new Date() }); wx.showToast({ title: '工人已创建' }); this.load(); }
+      // 清基础资料 60s 内存缓存，否则刚创建的工人在选择面板里最多 1 分钟内选不到
+      try { await dbUtils.addDocument('workers', { name, jobNumber: '', hireDate: new Date() }); wx.showToast({ title: '工人已创建' }); dbUtils.clearMemCache('tab_master'); this.load(); }
       catch (e) { this.showError('创建工人失败', e); }
     }});
   },
@@ -218,6 +292,8 @@ Page({
     this._openAddModalInner();
   },
   _openAddModalInner() {
+    const isTime = this.data.processType === 'time';
+    const today = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(new Date().getDate()).padStart(2, '0')}`;
     this.setData({
       showModal: true,
       modalClosing: false,
@@ -226,8 +302,16 @@ Page({
       modalTitle: `新增 ${this.data.processName} 工票`,
       form: {
         workerId: '', workerName: '',
+        // 计件模式
         unitPrice: this.data.unitPrice || '',
         completedQuantity: '',
+        // 计时模式
+        hourlyRate: '',
+        hours: '',
+        date: today,
+        timeRemark: '',
+        totalCost: '0.00',
+        // 通用
         garment: '上衣', garmentIndex: 0, customGarment: '',
         color: ''
       },
@@ -238,7 +322,9 @@ Page({
       sizeQuantities: {},
       modalScrollInto: 'form-content',
       // 新增模式：所有已分配记录都算占用
-      occupiedMap: this.buildOccupiedMap(this.data.records, '')
+      occupiedMap: this.buildOccupiedMap(this.data.records, ''),
+      completedQtyReadonly: true,
+      nosizeHint: ''
     });
   },
 
@@ -275,9 +361,10 @@ Page({
     const sizePresets = {};
     cfgSizes.forEach(s => {
       sizePresets[s] = Number(cfgPresets[s]) || 0;
-      // 打开编辑弹窗时，数量直接使用订单配置的最新预设值（而非工人记录中的旧值）
-      // 勾选状态由 record.sizeDetails 决定，数量总是订单配置的最新值
-      sizeQuantities[s] = sizePresets[s];
+      // 数量优先取工人记录中的实际值，记录缺失该尺码时才用订单预设兜底：
+      // 若直接用预设，订单改过尺码配置而工票未同步时，"打开即保存"会把工人已报数量静默覆盖
+      const recorded = Number(record.sizeDetails ? record.sizeDetails[s] : NaN);
+      sizeQuantities[s] = Number.isFinite(recorded) && recorded > 0 ? recorded : sizePresets[s];
     });
 
     // 如果工票记录有额外尺码不在配置中，也加进来
@@ -303,14 +390,18 @@ Page({
 
     // 计算总数
     let total = 0;
+    let qtyReadonly = true;
+    let nosizeHint = '';
     if (cfgSizes.length > 0) {
       // 有码数：从选中尺码计算
       sizeList.forEach(item => {
         if (item.selected) total += Number(sizeQuantities[item.name]) || 0;
       });
     } else {
-      // 无码数：直接用工票记录的完成件数
+      // 无码数：显示工票原完成件数，输入框放开手填（可改本工人数量）
       total = Number(record.completedQuantity) || 0;
+      qtyReadonly = false;
+      if (cfg.totalQuantity) nosizeHint = this._buildNosizeHint(cfg, record.garment, record.color, id);
     }
 
     // 自定义类型（不在预设 GARMENTS 中）回退为"其他"+回填自定义输入框，
@@ -340,6 +431,8 @@ Page({
       sizePresets,
       sizeTags,
       occupiedMap,
+      completedQtyReadonly: qtyReadonly,
+      nosizeHint,
       modalScrollInto: 'form-content'
     });
   },
@@ -380,7 +473,16 @@ Page({
     const key = e.currentTarget.dataset.key;
     let value = e.detail.value;
     if (key === 'color') { value = value.trim(); }
-    this.setData({ [`form.${key}`]: value });
+    this.setData({ [`form.${key}`]: value }, () => {
+      if (key === 'hourlyRate' || key === 'hours') this.calculateTimeCost();
+    });
+  },
+  // 计算工时费（计时模式）
+  calculateTimeCost() {
+    const hours = Number(this.data.form.hours || 0);
+    const rate = Number(this.data.form.hourlyRate || 0);
+    const total = (hours * rate).toFixed(2);
+    this.setData({ 'form.totalCost': total });
   },
 
   // 选择产品类型（新增和编辑都可改）
@@ -413,14 +515,19 @@ Page({
       });
     }
     const sizeTags = this.buildSizeTags(config && config.sizes ? config.sizes : [], config ? config.mode : 'alpha', sizeList, this.data.occupiedMap, color);
-    // 如果完成件数还没填，自动计算合计值填入
+    // 完成件数：有尺码=自动合计(只读)；无尺码(不分码)=留空由用户填本工人实际数
     let total = 0;
+    let qtyReadonly = true;
+    let nosizeHint = '';
     if (config && config.sizes && config.sizes.length > 0) {
       // 有码数：合计选中尺码的数量
       sizeList.forEach(item => { if (item.selected) total += Number(sizeQuantities[item.name]) || 0; });
-    } else if (config) {
-      // 无码数：直接取该颜色的总数量
-      total = Number(config.totalQuantity) || 0;
+    } else {
+      // 无码数(不分码)：不自动报满整色，完成件数改为手填，避免多人分工时数量翻倍
+      qtyReadonly = false;
+      if (config && config.totalQuantity) {
+        nosizeHint = this._buildNosizeHint(config, this._modalGarment(), color, '');
+      }
     }
     const patch = {
       colorIndex: idx,
@@ -431,9 +538,10 @@ Page({
       sizePresets,
       sizeTags
     };
-    // 完成件数输入框为程序填写（disabled），换颜色时始终按新颜色重算，
-    // 避免编辑时残留旧颜色的数值被一并保存
+    // 换颜色时始终按新颜色重算完成件数，避免编辑时残留旧颜色的数值被一并保存
     patch['form.completedQuantity'] = total > 0 ? total : '';
+    patch.completedQtyReadonly = qtyReadonly;
+    patch.nosizeHint = nosizeHint;
     this.setData(patch, () => {
       // 弹出尺码选择区后，延迟等 DOM 更新再滚动回顶部，避免被顶上去看不到上部字段
       setTimeout(() => {
@@ -497,11 +605,63 @@ Page({
   async saveModal() {
     if (this.data.isSubmitting) return;
     const f = this.data.form;
-    const unitPrice = Number(f.unitPrice);
-    const completedQuantity = Number(f.completedQuantity);
+    const isTime = this.data.processType === 'time';
     const garment = f.garment === '其他' ? (f.customGarment || '').trim() : f.garment;
 
     if (!f.workerId) return toast('请选择工人');
+
+    if (isTime) {
+      // ====== 计时模式 ======
+      const hourlyRate = Number(f.hourlyRate);
+      const hours = Number(f.hours);
+      if (!Number.isFinite(hourlyRate) || hourlyRate <= 0) return toast('请填写有效的时薪');
+      if (!Number.isFinite(hours) || hours <= 0) return toast('请填写有效的小时数');
+      if (!f.date) return toast('请选择工作日期');
+
+      try {
+        this.setData({ isSubmitting: true });
+        wx.showLoading({ title: '保存中' });
+        // 云函数事务内同时写 misc_fees 主记录与 time_records：任一步失败整体回滚，
+        // 不再出现"主记录已写、计时记录失败"的孤儿数据；金额由服务端计算，不信任本地传值
+        const addRes = await wx.cloud.callFunction({
+          name: 'workDetailService',
+          data: {
+            action: 'addTimeRecord',
+            data: {
+              orderId: this.data.orderId,
+              processName: this.data.processName,
+              workerId: f.workerId,
+              workerName: f.workerName,
+              hours: hours,
+              hourlyRate: hourlyRate,
+              date: f.date,
+              remark: (f.timeRemark || '').trim()
+            }
+          }
+        });
+        const result = (addRes && addRes.result) || {};
+        if (result.success === false) {
+          wx.hideLoading();
+          wx.showModal({ title: '保存失败', content: result.message || '写入失败，请重试', showCancel: false });
+          return;
+        }
+        wx.hideLoading();
+        wx.showToast({ title: '计时记录已保存' });
+        dbUtils.notifyDataChanged('work');
+        this.closeModal();
+        this.load();
+      } catch (e) {
+        wx.hideLoading();
+        this.showError('保存计时记录失败', e);
+      } finally {
+        this.setData({ isSubmitting: false });
+      }
+      return;
+    }
+
+    // ====== 计件模式验证 ======
+    const unitPrice = Number(f.unitPrice);
+    const completedQuantity = Number(f.completedQuantity);
     if (!Number.isFinite(unitPrice) || unitPrice <= 0) return toast('请填写正确的单价');
     if (!Number.isFinite(completedQuantity) || completedQuantity <= 0) return toast('请填写正确的完成件数');
     if (!garment) return toast('请填写自定义产品类型');
@@ -544,6 +704,21 @@ Page({
         wx.showModal({
           title: '数量不一致',
           content: `尺码数量汇总（${sum}）与填写的完成件数（${completedQuantity}）不一致，请核对！`,
+          showCancel: false
+        });
+        return;
+      }
+    }
+
+    // ====== 无尺码(不分码)总和校验：本工人数量 + 其他工人已分配 ≤ 订单该颜色总数 ======
+    if (currentColorConfig && (!currentColorConfig.sizes || !currentColorConfig.sizes.length)) {
+      const cap = Number(currentColorConfig.totalQuantity) || 0;
+      const excludeId = this.data.isEditMode ? this.data.editingRecordId : '';
+      const assigned = this._nosizeAssigned(garment, f.color.trim(), excludeId);
+      if (cap && assigned + completedQuantity > cap) {
+        wx.showModal({
+          title: '超过该颜色可分配数量',
+          content: `该颜色共 ${cap} 件，其他工人已分配 ${assigned} 件，本工人最多可填 ${Math.max(cap - assigned, 0)} 件。`,
           showCancel: false
         });
         return;
@@ -611,6 +786,7 @@ Page({
         wx.showToast({ title: '工票已保存' });
       }
 
+      dbUtils.notifyDataChanged('work');
       this.closeModal();
       this.load();
     } catch (e) {
@@ -656,33 +832,95 @@ Page({
     }
   },
 
-  // 冲正删除
-  async revokeRecord(e) {
-    const old = this.data.records.find(x => x._id === e.currentTarget.dataset.id);
-    if (!old) return toast('该工票已不存在，请刷新列表');
+  // 删除工票
+  async deleteRecord(e) {
+    const id = e.currentTarget.dataset.id;
+    const type = e.currentTarget.dataset.type; // 判断是 'time' 还是 'piece'
+    if (!id) return;
     const ok = await confirm('确认删除此工票？'); if (!ok) return;
+
     try {
-      const oldVersion = this.recordVersions[old._id] || 0;
-      const log = await dbUtils.addDocument('revoke_logs', { originalDetailId: old._id, modifyType: '删除工票', oldValue: old.completedQuantity, newValue: 0, operator: '管理员', operateTime: new Date() });
-      // 冲正旧记录：使用乐观锁
-      try {
-        await dbUtils.updateWithVersion('work_details', old._id, oldVersion, { isRevoked: true, revokeRecordId: log._id });
-      } catch (conflictErr) {
-        if (dbUtils.isConflict(conflictErr)) {
-          wx.showModal({
-            title: '数据已被他人修改',
-            content: '这条工票刚刚被另一位管理员修改过，为避免覆盖，请刷新后重试。',
-            showCancel: false,
-            success: () => this.load()
-          });
-          return;
+      const db = app.globalData.db || wx.cloud.database();
+
+      if (type === 'time') {
+        // ====== 计时工票：物理删除两表。先取两表快照写撤销日志（删了就没了，凭快照才能恢复）；删除失败则补偿删日志 ======
+        const timeRecords = await db.collection('time_records')
+          .where({ miscFeeId: id })
+          .get();
+        const feeSnap = await db.collection('misc_fees').doc(id).get().catch(() => null);
+        const feeDoc = feeSnap && feeSnap.data;
+        const firstRec = (timeRecords.data && timeRecords.data[0]) || null;
+        const log = await dbUtils.addDocument('revoke_logs', {
+          originalDetailId: firstRec ? firstRec._id : ('fee_' + id),
+          modifyType: '删除计时',
+          snapshot: { kind: 'time', time: { record: firstRec, fee: feeDoc } },
+          summary: firstRec
+            ? `${firstRec.workerName || '未知工人'} · ${firstRec.processName || '计时'} · ${firstRec.hours}小时 × ¥${firstRec.hourlyRate} = ¥${firstRec.amount}`
+            : (feeDoc ? `计时杂费 ¥${feeDoc.amount}` : '计时记录'),
+          oldValue: firstRec ? firstRec.amount : ((feeDoc && feeDoc.amount) || 0),
+          newValue: 0, operator: '管理员', operateTime: new Date(),
+          status: 'active'
+        });
+        try {
+          for (const record of timeRecords.data) {
+            const delRes = await db.collection('time_records').doc(record._id).remove();
+            if (delRes && delRes.stats && delRes.stats.removed === 0) {
+              throw new Error(`删除计时记录失败：${record._id} 未被删除`);
+            }
+          }
+          const miscDelRes = await db.collection('misc_fees').doc(id).remove();
+          if (miscDelRes && miscDelRes.stats && miscDelRes.stats.removed === 0) {
+            throw new Error('删除杂费主记录失败：数据库未删除任何记录');
+          }
+        } catch (e) {
+          // 补偿：数据没删成，回滚刚写的撤销日志，避免出现"数据还在、日志说已删"的虚假记录
+          await db.collection('revoke_logs').doc(log._id).remove().catch(() => {});
+          throw e;
         }
-        throw conflictErr;
+      } else {
+        // ====== 计件工票：冲正 work_details（先写快照日志 → 软删除挂 revokeRecordId；失败补偿删日志） ======
+        const old = this.data.records.find(x => x._id === id);
+        if (!old) return toast('该工票已不存在，请刷新列表');
+        const oldVersion = this.recordVersions[old._id] || 0;
+        const log = await dbUtils.addDocument('revoke_logs', {
+          originalDetailId: old._id, modifyType: '删除工票',
+          snapshot: { kind: 'piece', piece: old },
+          summary: `${old.workerName || '未知工人'} · ${old.processName || ''} · ${old.garment || ''}${old.color ? ' ' + old.color : ''} · ${Number(old.completedQuantity || 0)}件 × ¥${Number(old.unitPrice || 0)} = ¥${Number(old.subtotal || 0)}`,
+          oldValue: old.completedQuantity, newValue: 0, operator: '管理员', operateTime: new Date(),
+          status: 'active'
+        });
+        try {
+          await dbUtils.updateWithVersion('work_details', old._id, oldVersion, { isRevoked: true, revokeRecordId: log._id });
+        } catch (e) {
+          // 补偿：冲正失败回滚日志，保持日志与数据一致
+          await db.collection('revoke_logs').doc(log._id).remove().catch(() => {});
+          throw e;
+        }
       }
-      wx.showToast({ title: '已冲正' }); this.load();
-    } catch (e) { this.showError('冲正失败', e); }
+
+      wx.showToast({ title: '删除成功', icon: 'success' });
+      dbUtils.notifyDataChanged('work');
+      this.load();
+
+    } catch (err) {
+      console.error('删除失败', err);
+      // 冲突单独提示：别人刚改过这条工票时，泛泛的"删除失败"会让人连点重试，
+      // 实际上必须刷新拿到最新版本号才能删成功（补偿逻辑已回滚撤销日志，数据无恙）
+      if (dbUtils.isConflict(err)) {
+        wx.showModal({
+          title: '数据已被他人修改',
+          content: '这条工票刚刚被另一位管理员修改过，为避免误删，请刷新后重试。',
+          confirmText: '刷新',
+          showCancel: false,
+          success: () => this.load()
+        });
+      } else {
+        wx.showToast({ title: '删除失败，请重试', icon: 'none' });
+      }
+    }
   },
 
+  // ========== 获取该订单模板中的计时工序列表 ==========
   showError(title, error) {
     console.error(title, error);
     wx.showModal({ title, content: String(error?.errMsg || error?.message || '未知错误').slice(0, 300), showCancel: false });

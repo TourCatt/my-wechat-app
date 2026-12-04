@@ -1,3 +1,5 @@
+<!-- 底衬：盖住悬浮胶囊下方的空隙，页面滚动内容不会从 tab 栏底下露出来 -->
+<view class="tab-bottom-veil"></view>
 <view class="bottom-tab-bar">
   <!-- 滑动背景块（橙色背景 + 白色下划线），transform 位移实现 GPU 丝滑滑动；首次进入无动画直接到位 -->
   <view class="nav-slider {{!animationReady ? 'tab-slider-no-transition' : ''}}" style="transform: translateX({{sliderOffset}}%);">
@@ -15,7 +17,7 @@
       bindtap="handleTap"
       bindanimationend="popEnd"
     >
-      <text>{{item.text}}</text>
+      <text class="nav-label">{{item.text}}</text>
     </view>
   </view>
 </view>

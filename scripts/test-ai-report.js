@@ -1,0 +1,343 @@
+// AI 工作台离线单测：纯 node 直接 require（被测逻辑均为无 wx 依赖的纯函数）
+// 覆盖：录错提醒清单校验（validateAnomalies）、一句话拆票校验（validateTicketDrafts）、
+//       月度汇总数据精简（slimReportAggregates）、工票对号入座（matchName / mapTicketsToContext）
+// 运行：node scripts/test-ai-report.js
+const ocrAi = require('../utils/ocr-ai.js');
+const draft = require('../cloudfunctions/aiService/draft.js');
+const prompt = require('../cloudfunctions/aiService/prompt.js');
+
+let passed = 0, failed = 0;
+function check(name, cond, extra) {
+  if (cond) { passed++; console.log('  ok ' + name); }
+  else { failed++; console.log('  FAIL ' + name + (extra !== undefined ? ' — ' + extra : '')); }
+}
+function group(name) { console.log(name); }
+
+// ============ T1 录错提醒清单校验 ============
+group('T1 validateAnomalies');
+{
+  const c1 = draft.validateAnomalies({
+    anomalies: [
+      { who: '张三', where: '裁剪', issue: '数量是平时3倍', severity: 'high' },
+      { who: '李四', issue: '本月无记录', severity: 'unknown-level' },
+      { who: '', issue: '缺 who 剔除' },
+      { issue: '缺 who 剔除2' },
+      '垃圾项',
+      { who: '王五', where: '锁边', issue: '单价高于均值', severity: 'low' }
+    ]
+  });
+  check('合法清单通过', c1.ok === true);
+  check('非法项剔除、等级兜底 medium', c1.anomalies.length === 3
+    && c1.anomalies[1].severity === 'medium'
+    && c1.anomalies[2].severity === 'low');
+  check('超长字段截断', draft.validateAnomalies({
+    anomalies: [{ who: 'a'.repeat(50), issue: 'b'.repeat(300) }]
+  }).anomalies[0].who.length === 20);
+  check('anomalies 缺失给空清单', draft.validateAnomalies({}).ok === true
+    && draft.validateAnomalies({}).anomalies.length === 0);
+  check('非对象拒绝', draft.validateAnomalies(null).ok === false);
+  check('超过 10 条截断', draft.validateAnomalies({
+    anomalies: Array.from({ length: 25 }, (_, i) => ({ who: 'w' + i, issue: 'x' }))
+  }).anomalies.length === 10);
+}
+
+// ============ T2 一句话拆票草稿校验 ============
+group('T2 validateTicketDrafts');
+{
+  const c1 = draft.validateTicketDrafts({
+    tickets: [
+      { workerName: '张三', processName: '裁剪', color: '黑色', quantity: 120, unitPrice: '2.5', remark: '今天' },
+      { workerName: '李四', processName: '锁边', quantity: 80 },
+      { workerName: '', processName: '平车', quantity: 10 },
+      { workerName: '王五', processName: '', quantity: 10 },
+      { workerName: '赵六', processName: '平车', quantity: 0 },
+      { workerName: '赵六', processName: '平车', quantity: 1.5 },
+      { workerName: '孙七', processName: '平车', quantity: -5 },
+      '垃圾项'
+    ]
+  });
+  check('合法草稿保留 2 条', c1.ok === true && c1.tickets.length === 2);
+  check('单价字符串转数字', c1.tickets[0].unitPrice === 2.5);
+  check('未说单价归 0（确认页必填）', c1.tickets[1].unitPrice === 0);
+  check('缺工人/工序/非法数量全剔除', true);
+  check('全无效判失败', draft.validateTicketDrafts({ tickets: [{ workerName: 'a', processName: 'b', quantity: 0 }] }).ok === false);
+  check('非对象拒绝', draft.validateTicketDrafts('x').ok === false);
+  check('超 30 条截断', draft.validateTicketDrafts({
+    tickets: Array.from({ length: 40 }, (_, i) => ({ workerName: 'w' + i, processName: 'p', quantity: 1 }))
+  }).tickets.length === 30);
+  check('极端单价归 0', draft.validateTicketDrafts({
+    tickets: [{ workerName: 'a', processName: 'b', quantity: 5, unitPrice: 999999 }]
+  }).tickets[0].unitPrice === 0);
+}
+
+// ============ T3 月度汇总数据精简 ============
+group('T3 slimReportAggregates');
+{
+  const summary = {
+    workerSummary: [
+      {
+        workerName: ' 张三 ', totalSalary: 1234.567,
+        details: [
+          { processName: '裁剪', garment: '上衣', color: '黑色', completedQuantity: 120, subtotal: 300.005, type: '' },
+          { processName: '杂项', name: '补贴', subtotal: -50, type: 'allowance' }
+        ]
+      },
+      { workerName: '李四', totalSalary: '800.1', details: '不是数组' }
+    ],
+    companyStatements: [
+      { companyName: '某某制衣', totalReceivable: '5000', styles: [{ styleNumber: 'L2197', receivable: 5000 }] }
+    ],
+    junk: '丢弃'
+  };
+  const s = ocrAi.slimReportAggregates(summary);
+  check('工人精简为 name/salary/entries', s.workers.length === 2 && s.workers[0].name === '张三' && s.workers[0].salary === 1234.57);
+  check('明细字段裁剪且 type 保留', s.workers[0].entries[0].process === '裁剪'
+    && s.workers[0].entries[0].subtotal === 300.01
+    && s.workers[0].entries[1].type === 'allowance');
+  check('公司精简', s.companies[0].name === '某某制衣' && s.companies[0].receivable === 5000
+    && s.companies[0].styles[0].style === 'L2197');
+  check('总额汇总（分位取整）', s.totalSalary === 2034.67 && s.totalReceivable === 5000);
+  check('空入参安全', ocrAi.slimReportAggregates(null).workers.length === 0);
+  check('schema 外字段不透传（junk 丢弃）', s.junk === undefined);
+}
+
+// ============ T4 工票对号入座 ============
+group('T4 matchName / mapTicketsToContext');
+{
+  check('完全一致', ocrAi.matchName('张三', ['张三', '李四']).match === 'exact');
+  check('互相包含唯一命中', ocrAi.matchName('张', ['张三', '李四']).match === 'fuzzy'
+    && ocrAi.matchName('张三', ['张', '李四']).value === '张');
+  check('多个包含命中标 ambiguous', ocrAi.matchName('三', ['张三', '李三']).match === 'ambiguous');
+  check('无命中原样保留', ocrAi.matchName('王五', ['张三', '李四']).match === 'none'
+    && ocrAi.matchName('王五', ['张三']).value === '王五');
+  check('空名标 empty', ocrAi.matchName('', ['张三']).match === 'empty');
+
+  const ctx = {
+    workers: [{ id: 'w1', name: '张三' }, { id: 'w2', name: '李四' }],
+    processes: ['裁剪', '锁边', '平车'],
+    colors: ['黑色', '白色']
+  };
+  const m = ocrAi.mapTicketsToContext([
+    { workerName: '张三', processName: '裁剪', color: '黑色', quantity: 120, unitPrice: 2 },
+    { workerName: '李', processName: '锁边', color: '', quantity: 80 }
+  ], ctx);
+  check('精确命中带 workerId', m[0].workerId === 'w1' && m[0].workerMatch === 'exact');
+  check('模糊命中同样带回 id', m[1].workerId === 'w2' && m[1].workerMatch === 'fuzzy');
+  check('颜色/工序透传', m[1].processName === '锁边' && m[1].color === '');
+  check('数量单价透传', m[0].quantity === 120 && m[0].unitPrice === 2);
+  check('无命中时 workerId 为空（确认页必须手选）', ocrAi.mapTicketsToContext(
+    [{ workerName: '王五', processName: '裁剪', quantity: 1 }], ctx
+  )[0].workerId === '');
+  check('空输入安全', ocrAi.mapTicketsToContext(null, ctx).length === 0);
+}
+
+// ============ T5 prompt 构建 ============
+group('T5 报表/拆票 prompt');
+{
+  check('ask 模式带问题', prompt.buildReportUserPrompt('ask', '2026-10', '{}', '李四做了多少件').indexOf('李四做了多少件') >= 0);
+  check('anomaly 模式带 JSON 输出要求', prompt.buildReportUserPrompt('anomaly', '2026-10', '{}', '').indexOf('"anomalies"') >= 0);
+  check('insight 模式要求 200 字内', prompt.buildReportUserPrompt('insight', '2026-10', '{}', '').indexOf('200 字') >= 0);
+  check('拆票 prompt 带名单与原话', prompt.buildParseUserPrompt('张三裁剪120件', '{"workers":["张三"]}')
+    .indexOf('张三裁剪120件') >= 0 && prompt.buildParseUserPrompt('x', '{"workers":["张三"]}').indexOf('张三') >= 0);
+  check('REPORT_SYSTEM_PROMPT 禁止编造数字', prompt.REPORT_SYSTEM_PROMPT.indexOf('严禁编造') >= 0);
+}
+
+// ============ T6 录错清单 → 聊天气泡文本 ============
+group('T6 formatAnomaliesText');
+{
+  check('空清单给放心结论', ocrAi.formatAnomaliesText([]).indexOf('没有发现') >= 0);
+  const t = ocrAi.formatAnomaliesText([
+    { who: '张三', where: '裁剪', issue: '数量是平时3倍', severity: 'high' },
+    { who: '李四', where: '', issue: '本月无记录', severity: 'low' }
+  ]);
+  check('清单转编号文本', t.indexOf('2 处可疑') >= 0 && t.indexOf('1. 张三（裁剪）：数量是平时3倍 [高]') >= 0
+    && t.indexOf('2. 李四：本月无记录 [低]') >= 0);
+  check('非数组安全', ocrAi.formatAnomaliesText(null).indexOf('没有发现') >= 0);
+  const t2 = [
+    { who: '张三', where: '裁剪', issue: '数量是平时3倍', severity: 'high' },
+    { who: '李四', where: '', issue: '本月无记录', severity: 'low' }
+  ];
+  check('formatAnomaliesText 云端镜像逐字一致', ocrAi.formatAnomaliesText(t2) === draft.formatAnomaliesText(t2));
+}
+
+// ============ T6c 客户端历史气泡净化（云端上下文用） ============
+group('T6c sanitizeClientHistory');
+{
+  const h1 = draft.sanitizeClientHistory([
+    { role: 'user', content: '总结一下本月' },
+    { role: 'assistant', content: '本月工资 38,435 元' },
+    { role: 'system', content: '不该出现的角色' },
+    { role: 'user', content: '' },
+    '垃圾项'
+  ]);
+  check('只放行 user/assistant 且有序', h1.length === 2 && h1[0].role === 'user' && h1[1].role === 'assistant');
+  check('超长内容截断到 1000', draft.sanitizeClientHistory([{ role: 'user', content: 'a'.repeat(2000) }])[0].content.length === 1000);
+  check('最多保留 20 条', draft.sanitizeClientHistory(
+    Array.from({ length: 30 }, (_, i) => ({ role: 'user', content: 'q' + i }))
+  ).length === 20);
+  check('空入参安全', draft.sanitizeClientHistory(null).length === 0);
+}
+
+// ============ T7 直连镜像一致性（客户端 ocr-ai vs 云端 prompt/draft） ============
+group('T7 直连镜像一致性');
+{
+  check('REPORT_SYSTEM_PROMPT 两端逐字一致', prompt.REPORT_SYSTEM_PROMPT === ocrAi.REPORT_SYSTEM_PROMPT);
+  check('PARSE_SYSTEM_PROMPT 两端逐字一致', prompt.PARSE_SYSTEM_PROMPT === ocrAi.PARSE_SYSTEM_PROMPT);
+  const samples = [['ask', '2026-10', '{"a":1}', '问题'], ['anomaly', '2026-10', '{}', ''], ['insight', '', '{}', '']];
+  let same = samples.every(s => prompt.buildReportUserPrompt(s[0], s[1], s[2], s[3]) === ocrAi.buildReportUserPrompt(s[0], s[1], s[2], s[3]));
+  check('buildReportUserPrompt 三模式两端一致', same);
+  check('buildParseUserPrompt 两端一致', prompt.buildParseUserPrompt('x', '{"w":1}') === ocrAi.buildParseUserPrompt('x', '{"w":1}'));
+
+  const aSamples = [
+    { anomalies: [{ who: '张三', where: '裁剪', issue: '离群', severity: 'high' }] },
+    { anomalies: '垃圾' }, null, {}
+  ];
+  let aSame = aSamples.every(s => JSON.stringify(draft.validateAnomalies(s)) === JSON.stringify(ocrAi.validateAnomalies(s)));
+  check('validateAnomalies 四组样本两端一致', aSame);
+
+  const tSamples = [
+    { tickets: [{ workerName: '张三', processName: '裁剪', quantity: 10, unitPrice: '2' }] },
+    { tickets: [{ workerName: '张三', processName: '裁剪', quantity: 1.5 }] },
+    null, 'x'
+  ];
+  let tSame = tSamples.every(s => JSON.stringify(draft.validateTicketDrafts(s)) === JSON.stringify(ocrAi.validateTicketDrafts(s)));
+  check('validateTicketDrafts 四组样本两端一致', tSame);
+}
+
+// ============ T8 多月合并（"全部"数据范围） ============
+group('T8 mergeRangeAggregates');
+{
+  const partA = {
+    workers: [
+      { name: '张三', salary: 300, entries: [{ process: '裁剪', qty: 120, subtotal: 300 }] },
+      { name: '李四', salary: 160, entries: [{ process: '锁边', qty: 80, subtotal: 160 }] }
+    ],
+    companies: [{ name: '某某制衣', receivable: 500, styles: [{ style: 'L2197', receivable: 500 }] }]
+  };
+  const partB = {
+    workers: [
+      { name: '张三', salary: 240, entries: [{ process: '裁剪', qty: 96, subtotal: 240 }] },
+      { name: '王五', salary: 100, entries: [{ process: '平车', qty: 50, subtotal: 100 }] }
+    ],
+    companies: [{ name: '某某制衣', receivable: 450, styles: [{ style: 'L3000', receivable: 450 }] }]
+  };
+  const m = ocrAi.mergeRangeAggregates([partA, partB], '全部月份（2026-09 至 2026-10，已合并）');
+  check('工人名单 = 张三/李四/王五（同名跨月合并）', m.workers.map(x => x.name).join('/') === '张三/李四/王五');
+  check('工资跨月累加', m.workers[0].salary === 540 && m.workers[1].salary === 160 && m.workers[2].salary === 100);
+  check('明细按月拼接', m.workers[0].entries.length === 2 && m.workers[0].entries[1].qty === 96);
+  check('公司应收累加', m.companies[0].receivable === 950 && m.companies[0].styles.length === 2);
+  check('总额汇总', m.totalSalary === 800 && m.totalReceivable === 950);
+  check('范围标签透传', m.rangeLabel.indexOf('已合并') >= 0);
+  check('空入参安全', ocrAi.mergeRangeAggregates([], 'x').workers.length === 0);
+}
+
+// ============ T6b 近期工票明细精简 ============
+group('T6b buildRecentTickets');
+{
+  const tickets = [
+    { workerName: ' 张三 ', processName: '裁剪', color: '黑色', completedQuantity: 120, subtotal: 300.005, orderId: 'o1', createdAt: '2026-10-21T08:00:00.000Z' },
+    { workerName: '李四', processName: '锁边', color: '白色', completedQuantity: 80, subtotal: 160, orderId: 'o2', createdAt: new Date(2026, 8, 15, 10, 0, 0) },
+    { workerName: '', processName: '平车', completedQuantity: 5, orderId: 'o1', createdAt: '2026-10-19T09:00:00.000Z' },
+    { workerName: '王五', processName: '平车', completedQuantity: 7, orderId: 'oX', createdAt: '2026-10-18T09:00:00.000Z' }
+  ];
+  const orders = [{ _id: 'o1', styleNumber: 'FRT0769' }, { _id: 'o2', styleNumber: 'XLG-1' }];
+  const r1 = ocrAi.buildRecentTickets(tickets, orders, '');
+  check('无名工人剔除，余 3 条', r1.length === 3);
+  check('款号按 orderId 映射（未匹配订单留空）', r1[0].style === 'FRT0769' && r1[1].style === 'XLG-1' && r1[2].style === '');
+  check('ISO 字符串日期取 MM-DD', r1[0].d === '10-21');
+  check('Date 对象日期取 MM-DD', r1[1].d === '09-15');
+  check('金额分位取整', r1[0].subtotal === 300.01);
+
+  const r2 = ocrAi.buildRecentTickets(tickets, orders, '10');
+  check('按月份过滤（10 月留 2 条）', r2.length === 2 && r2.every(x => x.d.slice(0, 2) === '10'));
+  check('数量/金额透传', r2[0].qty === 120 && r2[0].subtotal === 300.01);
+  check('空入参安全', ocrAi.buildRecentTickets(null, orders).length === 0);
+  check('上限 200 条', ocrAi.buildRecentTickets(
+    Array.from({ length: 300 }, (_, i) => ({ workerName: 'w' + i, createdAt: '2026-10-0' + (1 + i % 9) + 'T00:00:00Z' })), orders, ''
+  ).length === 200);
+}
+
+// ============ T6d 今天的改动（新增/修改/冲正摘要） ============
+group('T6d buildTodayChanges');
+{
+  const ticketsRaw = [
+    { workerName: '张三', processName: '裁剪', color: '黑色', completedQuantity: 120, subtotal: 300, orderId: 'o1', createdAt: '2026-10-25T01:00:00Z', updatedAt: '2026-10-25T01:00:00Z' },
+    { workerName: '李四', processName: '锁边', color: '白色', completedQuantity: 80, subtotal: 160, orderId: 'o1', createdAt: '2026-10-25T02:00:00Z', updatedAt: '2026-10-25T03:00:00Z' }
+  ];
+  const revokesRaw = [
+    { modifyType: '修改工票', newValue: JSON.stringify({ workerId: 'w2', color: '白色', completedQuantity: 85 }) },
+    { modifyType: '撤销', newValue: 'not-json' }
+  ];
+  const orders = [{ _id: 'o1', styleNumber: 'FRT0769' }];
+  const t = ocrAi.buildTodayChanges(ticketsRaw, revokesRaw, orders);
+  check('今天工票 2 条', t.tickets.length === 2);
+  check('款号映射', t.tickets[0].style === 'FRT0769');
+  check('修改过的工票带 edited 标记', t.tickets[0].edited === false && t.tickets[1].edited === true);
+  check('件数/金额合计', t.totalQty === 200 && t.totalAmount === 460);
+  check('冲正记录类型透传', t.revokes.length === 2 && t.revokes[0].type === '修改工票');
+  check('newValue JSON 解析出摘要', t.revokes[0].desc.indexOf('白色') >= 0 && t.revokes[0].desc.indexOf('85件') >= 0);
+  check('解析失败的冲正只给类型', t.revokes[1].desc === '');
+  check('空入参安全', (() => { const e = ocrAi.buildTodayChanges([], [], []); return e.tickets.length === 0 && e.totalQty === 0; })());
+}
+
+// ============ T6e 月份精确过滤 + 体积预算（AI 工作台漏数据修复） ============
+group('T6e ticketMonthKey / matchTicketMonth / buildRecentTickets(YYYY-MM) / fitAggregatesToBudget');
+{
+  check('ISO 字符串取 YYYY-MM', ocrAi.ticketMonthKey('2026-10-21T08:00:00.000Z') === '2026-10');
+  check('Date 对象取本地年月', ocrAi.ticketMonthKey(new Date(2025, 11, 4, 10, 0, 0)) === '2025-12');
+  check('空值/垃圾值返回空串', ocrAi.ticketMonthKey(null) === '' && ocrAi.ticketMonthKey('xx') === '');
+
+  check('空过滤恒真', ocrAi.matchTicketMonth('2026-10-01T00:00:00Z', '') === true);
+  check('YYYY-MM 精确匹配', ocrAi.matchTicketMonth('2026-10-01T00:00:00Z', '2026-10') === true);
+  check('YYYY-MM 跨年同月不混', ocrAi.matchTicketMonth('2025-10-01T00:00:00Z', '2026-10') === false);
+  check('旧签名 MM 仍兼容', ocrAi.matchTicketMonth('2026-10-01T00:00:00Z', '10') === true);
+  check('日期不可解析时排除', ocrAi.matchTicketMonth('', '2026-10') === false);
+
+  const mixed = [
+    { workerName: '张三', orderId: 'o1', completedQuantity: 10, subtotal: 10, createdAt: '2026-12-04T02:00:00Z' },
+    { workerName: '张三', orderId: 'o1', completedQuantity: 20, subtotal: 20, createdAt: '2025-12-04T02:00:00Z' },
+    { workerName: '李四', orderId: 'o1', completedQuantity: 30, subtotal: 30, createdAt: '2026-11-04T02:00:00Z' }
+  ];
+  const orders2 = [{ _id: 'o1', styleNumber: 'FRT0769' }];
+  check('按 YYYY-MM 只留当年当月', ocrAi.buildRecentTickets(mixed, orders2, '2026-12').length === 1);
+  check('按 YYYY-MM 留上月', ocrAi.buildRecentTickets(mixed, orders2, '2026-11').length === 1
+    && ocrAi.buildRecentTickets(mixed, orders2, '2026-11')[0].qty === 30);
+  check('上限可配置（第 4 参）', ocrAi.buildRecentTickets(mixed, orders2, '', 2).length === 2);
+  check('上限默认 200 且常量导出', ocrAi.RECENT_TICKETS_MAX === 200
+    && ocrAi.buildRecentTickets(Array.from({ length: 300 }, () => ({ workerName: 'w', createdAt: '2026-12-01T00:00:00Z' })), orders2, '').length === 200);
+
+  // 体积预算：小数据原样返回（不无谓丢明细）
+  const small = { workers: [{ name: '张三', salary: 100, entries: [{ process: '裁剪', qty: 1, subtotal: 1 }] }], companies: [], totalSalary: 100, totalReceivable: 0, rangeLabel: 'x', recentTickets: [{ d: '12-04' }] };
+  const f0 = ocrAi.fitAggregatesToBudget(small);
+  check('预算内不裁剪', f0.workers.length === 1 && f0.workers[0].entries.length === 1 && f0.recentTickets.length === 1);
+
+  // 大数据：必须压到预算内，且合计值不被破坏
+  const bigWorkers = Array.from({ length: 80 }, (_, i) => ({
+    name: '工人' + i, salary: 1000 + i,
+    entries: Array.from({ length: 60 }, () => ({ process: '裁剪', garment: '上衣', color: '黑色', qty: 12, subtotal: 12.5 }))
+  }));
+  const big = {
+    workers: bigWorkers, companies: [], totalSalary: 999999, totalReceivable: 0, rangeLabel: '全部月份',
+    recentTickets: Array.from({ length: 200 }, (_, i) => ({ d: '12-04', worker: '工人' + (i % 80), process: '裁剪', color: '黑色', qty: 10, subtotal: 10, style: 'FRT0769' })),
+    ordersBrief: Array.from({ length: 300 }, (_, i) => ({ style: 'STY' + i, total: 100 }))
+  };
+  check('原始体积确实超预算', JSON.stringify(big).length > ocrAi.AGGREGATES_BUDGET_CHARS);
+  const f1 = ocrAi.fitAggregatesToBudget(big);
+  check('收缩后落在预算内', JSON.stringify(f1).length <= ocrAi.AGGREGATES_BUDGET_CHARS);
+  check('收缩不动合计值', f1.totalSalary === 999999 && f1.totalReceivable === 0);
+  check('收缩优先保留工人姓名', f1.workers.length > 0 && f1.workers[0].name === '工人0' && f1.rangeLabel === '全部月份');
+  check('极端小预算退化到最小档', (() => {
+    const f2 = ocrAi.fitAggregatesToBudget(big, 1500);
+    return JSON.stringify(f2).length <= 1500 || f2 === f1;
+  })());
+
+  // 今日改动这类无 workers/companies 的 payload：不得凭空塞入 totalSalary:0
+  const today = { tickets: [{ w: '张三' }], revokes: [], totalQty: 5, totalAmount: 5, rangeLabel: '今天（12-04）' };
+  const ft = ocrAi.fitAggregatesToBudget(today);
+  check('今日改动 payload 字段不变形', !('totalSalary' in ft) && !('workers' in ft) && ft.totalQty === 5);
+  check('非对象入参原样返回', ocrAi.fitAggregatesToBudget(null) === null);
+}
+
+console.log('');
+console.log('结果: ' + passed + ' 通过, ' + failed + ' 失败');
+process.exit(failed ? 1 : 0);

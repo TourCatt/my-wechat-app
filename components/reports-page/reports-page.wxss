@@ -317,12 +317,12 @@
 .export-btns-row {
   display: flex;
   justify-content: space-between;
-  gap: 16rpx;
+  gap: 12rpx;
   margin-bottom: 24rpx;
 }
 .export-btn {
-  width: 48%;
-  flex-shrink: 0;
+  flex: 1;
+  min-width: 0;
   box-sizing: border-box;
   background: #ffffff;
   color: #B85C19;
@@ -330,14 +330,14 @@
   border-radius: 20rpx;
   font-size: 30rpx;
   font-weight: 600;
-  padding: 16rpx 12rpx;
+  padding: 16rpx 8rpx;
   line-height: 1.3;
   margin: 0;
   box-shadow: 0 4rpx 16rpx rgba(232, 131, 58, 0.08);
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8rpx;
+  gap: 6rpx;
   transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease;
 }
 .export-btn:active {
@@ -349,6 +349,111 @@
 }
 .btn-icon {
   font-size: 30rpx;
+}
+
+/* 最近导出列表：最多 3 条，超出自动清最旧 */
+.recent-exports {
+  background: #ffffff;
+  border: 1.5rpx solid #F3D7C1;
+  border-radius: 16rpx;
+  padding: 6rpx 20rpx;
+  margin: 0 0 24rpx;
+  box-shadow: 0 4rpx 16rpx rgba(232, 131, 58, 0.08);
+}
+.recent-row {
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+  padding: 16rpx 0;
+  border-bottom: 1rpx solid #F3D7C1;
+}
+.recent-row:last-child {
+  border-bottom: none;
+}
+.recent-icon {
+  font-size: 34rpx;
+  flex: none;
+}
+.recent-main {
+  flex: 1;
+  min-width: 0;
+}
+.recent-name {
+  font-size: 27rpx;
+  font-weight: 600;
+  color: #5D4037;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.recent-time {
+  font-size: 23rpx;
+  color: #999999;
+  margin-top: 2rpx;
+}
+.recent-open {
+  flex: none;
+  background: #E8833A;
+  color: #ffffff;
+  font-size: 27rpx;
+  font-weight: 600;
+  border-radius: 12rpx;
+  padding: 10rpx 28rpx;
+  margin: 0;
+  line-height: 1.4;
+}
+.recent-open:active {
+  opacity: 0.85;
+  transform: scale(0.96);
+}
+
+/* 最近导出条：文件常驻，可反复打开 */
+.last-export-bar {
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+  background: #ffffff;
+  border: 1.5rpx solid #F3D7C1;
+  border-radius: 16rpx;
+  padding: 16rpx 20rpx;
+  margin: 0 0 16rpx;
+  box-shadow: 0 4rpx 16rpx rgba(232, 131, 58, 0.08);
+}
+.last-export-icon {
+  font-size: 36rpx;
+  flex: none;
+}
+.last-export-main {
+  flex: 1;
+  min-width: 0;
+}
+.last-export-name {
+  font-size: 27rpx;
+  font-weight: 600;
+  color: #5D4037;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.last-export-hint {
+  font-size: 23rpx;
+  color: #999999;
+  margin-top: 2rpx;
+}
+.last-export-open {
+  flex: none;
+  background: #E8833A;
+  color: #ffffff;
+  font-size: 27rpx;
+  font-weight: 600;
+  border-radius: 12rpx;
+  padding: 10rpx 28rpx;
+  margin: 0;
+  line-height: 1.4;
+}
+.last-export-open:active {
+  opacity: 0.85;
+  transform: scale(0.96);
 }
 
 /* ================= 工人工资卡片与公司卡片 ================= */
@@ -593,13 +698,22 @@
   color: #333333;
 }
 .line-process {
-  font-size: 26rpx;
-  color: #B85C19;
-  background: #FDF3EB;
-  padding: 2rpx 12rpx;
-  border-radius: 8rpx;
-  font-weight: 600;
-}
+	  font-size: 26rpx;
+	  color: #B85C19;
+	  background: #FDF3EB;
+	  padding: 2rpx 12rpx;
+	  border-radius: 8rpx;
+	  font-weight: 600;
+	}
+	.time-tag {
+	  font-size: 22rpx;
+	  color: #fff;
+	  background: #1E88E5;
+	  padding: 2rpx 10rpx;
+	  border-radius: 8rpx;
+	  font-weight: 600;
+	  margin-left: 6rpx;
+	}
 .line-sub {
   font-size: 26rpx;
   color: #666666;
@@ -1025,6 +1139,35 @@
   opacity: 0.9;
 }
 
+/* 补贴(+)/扣款(-) 类型切换 */
+.kind-switch {
+  display: flex;
+  gap: 16rpx;
+  margin-top: 8rpx;
+}
+.kind-btn {
+  flex: 1;
+  text-align: center;
+  padding: 18rpx 0;
+  border-radius: 12rpx;
+  border: 1rpx solid #DDD5CC;
+  background: #ffffff;
+  font-size: 28rpx;
+  color: #666666;
+}
+.kind-btn.active.add {
+  background: #E8833A;
+  border-color: #E8833A;
+  color: #ffffff;
+  font-weight: 600;
+}
+.kind-btn.active.sub {
+  background: #C0392B;
+  border-color: #C0392B;
+  color: #ffffff;
+  font-weight: 600;
+}
+
 /* 尺码明细行 */
 .size-detail-row {
   margin-top: 6rpx;
@@ -1052,15 +1195,7 @@
 }
 
 /* ================= 自定义时间导出弹窗样式 ================= */
-.range-export-btn {
-  background: #FDF8F3;
-  color: #B85C19;
-  border: 1.5rpx solid #EFE5DB;
-  box-shadow: none;
-}
-.range-export-btn:active {
-  background: #F3EBE3;
-}
+/* 弹窗入口按钮与"导出本月报表"同用 export-btn 款式，不再单独覆盖配色 */
 .date-picker-display {
   display: flex;
   align-items: center;
@@ -1215,3 +1350,132 @@
   color: #D9363E;
   margin-left: 4rpx;
 }
+
+/* ================= 工人补贴 / 扣款 ================= */
+/* 底部三按钮等分不换行 */
+.card-bottom-bar.three-bar {
+  flex-wrap: nowrap;
+  gap: 12rpx;
+}
+.card-bottom-bar.three-bar .action-link-btn {
+  flex: 1;
+  min-width: 0;
+  margin-left: 0;
+  padding: 0 8rpx;
+  justify-content: center;
+  font-size: 26rpx;
+}
+
+/* 明细折叠区内的补贴区块 */
+.allowance-section {
+  margin-top: 20rpx;
+  border: 1rpx solid #EADFCF;
+  border-radius: 16rpx;
+  overflow: hidden;
+  background: #FDFAF6;
+}
+.allowance-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16rpx 20rpx;
+  background: #F7EFE6;
+}
+.allowance-title {
+  font-size: 28rpx;
+  font-weight: 700;
+  color: #5D4037;
+}
+.allowance-head-total {
+  font-size: 26rpx;
+  color: #8A6B58;
+}
+.allowance-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+  padding: 16rpx 20rpx;
+  border-top: 1rpx dashed #EADFCF;
+}
+.al-left { flex: 1; min-width: 0; }
+.al-name-row { display: flex; align-items: center; gap: 8rpx; }
+.al-name { font-size: 28rpx; font-weight: 600; color: #3E2C24; }
+.al-sub { margin-top: 4rpx; font-size: 24rpx; color: #9A8576; }
+.al-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8rpx;
+}
+.al-amount { font-size: 28rpx; font-weight: 700; }
+.al-amount.plus { color: #B85C19; }
+.al-amount.minus { color: #C0392B; }
+.al-actions { display: flex; gap: 8rpx; }
+.al-actions .act-btn { font-size: 22rpx; padding: 6rpx 14rpx; border-radius: 8rpx; }
+
+/* 主弹窗内的共享预设列表 */
+.preset-empty {
+  padding: 36rpx 16rpx;
+  text-align: center;
+  font-size: 26rpx;
+  color: #9A8576;
+  line-height: 1.6;
+}
+.preset-row {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+  padding: 10rpx 0;
+  border-bottom: 1rpx dashed #EADFCF;
+}
+.preset-row:last-child { border-bottom: 0; }
+.preset-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+  padding: 14rpx 16rpx;
+  background: #FDF3EB;
+  border-radius: 12rpx;
+}
+.preset-name { font-size: 28rpx; font-weight: 600; color: #5D4037; }
+.preset-amount { font-size: 28rpx; font-weight: 700; color: #B85C19; }
+.preset-amount.minus { color: #C0392B; }
+/* 预设点选态：橙色描边 + 名称前对勾圆标，与主按钮「确定添加」联动 */
+.preset-left { display: flex; align-items: center; gap: 10rpx; min-width: 0; }
+.preset-main.selected { background: #FBE0CC; box-shadow: inset 0 0 0 2rpx #E8833A; }
+.preset-check {
+  width: 32rpx;
+  height: 32rpx;
+  border-radius: 50%;
+  background: #E8833A;
+  color: #ffffff;
+  font-size: 22rpx;
+  font-weight: 700;
+  line-height: 32rpx;
+  text-align: center;
+  flex-shrink: 0;
+}
+/* 未点选预设时的主按钮置灰（仍可点，点击会 toast 提示先选预设） */
+.btn-disabled { opacity: 0.45; box-shadow: none; }
+/* 弹窗底部次要操作并排（自定义录入 + 新建预设） */
+.actions-row { display: flex; gap: 12rpx; }
+.actions-row .modal-btn { height: 80rpx; line-height: 80rpx; font-size: 30rpx; }
+.preset-tools { display: flex; gap: 6rpx; }
+.preset-tool {
+  width: 56rpx;
+  height: 56rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 26rpx;
+  background: #F3EBE3;
+  border-radius: 10rpx;
+}
+
+/* 弹窗按钮纵向堆叠 */
+.modal-actions.stacked { flex-direction: column; gap: 12rpx; }
+.modal-actions.stacked .modal-btn { width: 100%; }

@@ -9,8 +9,18 @@
     "production_orders": { "read": true, "write": true },
     "revoke_logs": { "read": true, "write": true },
     "template_library": { "read": true, "write": true },
+    "time_records": { "read": true, "write": true },
+    "allowance_presets": { "read": true, "write": true },
+    "worker_allowances": { "read": true, "write": true },
     "work_details": { "read": true, "write": true },
-    "workers": { "read": true, "write": true }
+    "workers": { "read": true, "write": true },
+    "app_config": { "read": false, "write": false },
+    "ai_chat_history": { "read": false, "write": false }
+  },
+  "appConfigNote": {
+    "purpose": "云端钥匙串（API Key）与运行配置。客户端必须禁读写：Key 只允许 aiService 云函数在服务端读写（管理员保存、按次合并进模型调用）",
+    "consolePasteRule": { "read": false, "write": false },
+    "reason": "Key 绝不能下发给任何客户端；清缓存/换手机均不影响，因为 Key 存在服务端"
   },
   "consolePasteRule": {
     "read": true,

@@ -1,0 +1,47 @@
+<view class="page">
+  <view class="hint-bar">显示最近 20 条删除记录。「撤销」恢复数据；「彻底删除」清除记录且不可恢复。</view>
+
+  <view wx:if="{{loading}}" class="state-box">加载中…</view>
+
+  <view wx:elif="{{loadError}}" class="state-box">
+    <view class="state-text">加载失败，请检查网络</view>
+    <button class="retry-btn" bindtap="onRetry">重试</button>
+  </view>
+
+  <view wx:elif="{{!items.length}}" class="state-box">
+    <view class="state-icon">✅</view>
+    <view class="state-text">暂无撤销记录</view>
+  </view>
+
+  <block wx:else>
+    <view
+      wx:for="{{items}}"
+      wx:key="logId"
+      class="log-card {{item.status === 'restored' ? 'is-restored' : ''}} {{item.status === 'invalid' ? 'is-invalid' : ''}} {{item.status === 'processing' ? 'is-processing' : ''}}"
+    >
+      <view class="card-top">
+        <text class="type-badge k-{{item.kind}}">{{item.modifyType}}</text>
+        <text class="status-badge s-{{item.status}}">{{item.statusText}}</text>
+      </view>
+      <view class="summary">{{item.summary || '详情已不可考'}}</view>
+      <view class="card-bottom">
+        <text class="time">{{item.operateTimeText}}</text>
+        <view class="actions">
+          <view
+            wx:if="{{item.canRestore}}"
+            class="act-btn restore {{actionBusy ? 'disabled' : ''}}"
+            data-logid="{{item.logId}}"
+            bindtap="onRestore"
+          >撤销恢复</view>
+          <view
+            wx:if="{{item.status !== 'processing'}}"
+            class="act-btn purge {{actionBusy ? 'disabled' : ''}}"
+            data-logid="{{item.logId}}"
+            bindtap="onPurge"
+          >彻底删除</view>
+        </view>
+      </view>
+    </view>
+    <view class="foot-hint">仅显示最近 20 条记录</view>
+  </block>
+</view>

@@ -79,6 +79,26 @@
     <progress percent="{{item.percent}}" activeColor="#E8833A" backgroundColor="#F3E9E0" stroke-width="8"/>
   </view>
 
+  <!-- ========== 计时记录列表 ========== -->
+  <view wx:if="{{timeRecords.length}}" class="section-title" style="margin-top: 20rpx;">⏱ 计时记录 <text>{{timeRecords.length}} 条</text></view>
+  <view
+    wx:for="{{timeRecords}}"
+    wx:key="_id"
+    class="card time-record-card card-item"
+  >
+    <view class="time-record-row">
+      <view class="time-record-left">
+        <view class="time-record-worker">{{item.workerName}}</view>
+        <view class="time-record-detail">{{item.processName}} · {{item.hours}} 小时 × ¥{{item.formattedHourlyRate}}</view>
+        <view class="time-record-date">{{item.date}}</view>
+        <view wx:if="{{item.remark}}" class="time-record-remark">备注：{{item.remark}}</view>
+      </view>
+      <view class="time-record-right">
+        <text class="time-record-amount">¥{{item.formattedAmount}}</text>
+      </view>
+    </view>
+  </view>
+
   <!-- 空状态：图标 + 提示文字 -->
   <view wx:if="{{!processes.length}}" class="empty-state">
     <view class="empty-state-icon">🧵</view>

@@ -4,6 +4,14 @@
     <view class="muted">点击文字框或下方标签选择对应字段，确认后回填生产单。</view>
   </view>
 
+  <!-- 识别失败卡片：不再只弹窗卡死；上次结果保留，可继续修改或一键重试 -->
+  <view class="ocr-error-card" wx:if="{{ocrError}}">
+    <view class="ocr-error-title">⚠️ 识别失败</view>
+    <view class="ocr-error-msg">{{ocrError}}</view>
+    <view class="ocr-error-tip">上次识别结果已保留，可继续修改；也可重新识别或重新拍照。</view>
+    <button class="ocr-error-retry" size="mini" bindtap="retryOcr">重新识别</button>
+  </view>
+
   <!-- 已配对尺码：多颜色时按颜色标签页切换，点击标签撤销重选 -->
   <view class="paired-card" wx:if="{{cur && cur.entries.length}}">
     <scroll-view scroll-x class="color-tabs" wx:if="{{hasColors}}">
@@ -143,7 +151,7 @@
     <view wx:if="{{validation.ok}}">✅ {{validation.summary}}</view>
     <block wx:else>
       <view class="validation-title">⚠️ {{validation.summary}}</view>
-      <view class="validation-item" wx:for="{{validation.errors}}" wx:key="index">{{item.message}}</view>
+      <view class="validation-item" wx:for="{{validation.errors}}" wx:key="_k">{{item.message}}</view>
     </block>
   </view>
 

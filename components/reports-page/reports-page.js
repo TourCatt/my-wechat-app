@@ -1,9 +1,27 @@
 const dbUtils = require('../../数据库工具类');
 const { accMul, accAdd, formatMoney } = require('../../utils/calc');
 
+// 最近导出记录最多保留几条：超出自动清掉最旧的，避免堆死数据
+const RECENT_EXPORT_LIMIT = 3;
+
 Component({
   options: {
     styleIsolation: 'apply-shared'
+  },
+  // 页面显示时检查"数据已恢复"标记：在撤销记录页恢复过数据后，回到报表页强制刷新，
+  // 避免看到的还是旧金额、误以为恢复没生效
+  pageLifetimes: {
+    show() {
+      // 仅当本组件是当前可见 Tab 时才消费标志，避免在其他宿主页面里隐藏时提前消费
+      if (!this.properties.active) return;
+      try {
+        if (wx.getStorageSync('needRefreshSummary')) {
+          wx.removeStorageSync('needRefreshSummary');
+          // 非强制：宿主 onShow 刚刷新过时节流自动去重；宿主漏刷时兜底重拉
+          if (this.data.month) this.refresh(false);
+        }
+      } catch (e) { /* 存储异常不阻断展示 */ }
+    }
   },
   properties: {
     active: { type: Boolean, value: false }
@@ -20,6 +38,7 @@ Component({
     isLoading: true,
     isExporting: false,
     exportingKey: '',
+    recentExports: [], // 最近导出的文件列表（最多 3 条）：可反复打开（分享/预览/教程），无需重新导出
     refreshing: false,
 
     // 自定义时间范围导出弹窗
@@ -55,6 +74,20 @@ Component({
     miscFeeForm: { name: '', quantity: '', unitPrice: '', totalAmount: '', remark: '' },
     miscFeeTargetCompany: '',
     miscFeeTargetCompanyId: '',
+
+    // 工人补贴/扣款：主弹窗（云端预设列表）+ 单条补贴表单 + 预设表单
+    showAllowanceModal: false,
+    allowanceTarget: null, // { id, name }
+    allowancePresets: [],
+    showAllowanceForm: false,
+    allowanceForm: { name: '', amount: '', remark: '', kind: 'add' },
+    editingAllowance: null,
+    showPresetForm: false,
+    presetForm: { name: '', defaultAmount: '', remark: '', kind: 'add' },
+    editingPreset: null,
+    // 预设点选状态：-1 未选中；选中后底部「确定添加」点亮，按钮上显示预设名+金额
+    selectedPresetIndex: -1,
+    selectedPresetText: '',
 
     // 工票单条备注弹窗
     showDetailNoteModal: false,
@@ -319,6 +352,7 @@ Component({
     },
 
     async load(isSilent = false, force = false) {
+      this.restoreRecentExports(); // 重启后也能继续打开最近导出的文件
       if (!this.data.month) return;
       // 请求序号：快速切月时丢弃过期响应，避免旧月份数据覆盖新月份
       const token = (this._loadSeq = (this._loadSeq || 0) + 1);
@@ -367,9 +401,13 @@ Component({
             sizeDetailList: Object.entries(d.sizeDetails || {}).map(([name, qty]) => ({ name, qty })),
             subtotalText: formatMoney(subtotal),
             formattedSubtotal: formatMoney(subtotal),
-            unitPriceText: formatMoney(unitPrice)
+            unitPriceText: formatMoney(unitPrice),
+            // 补贴/扣款行展示用绝对值（符号由 allowanceAmount 判断后手动拼接）
+            absAmountText: formatMoney(Math.abs(subtotal))
           };
         });
+        const allowanceList = details.filter(d => d.type === 'allowance');
+        const allowanceTotal = allowanceList.reduce((s, d) => accAdd(s, Number(d.subtotal || 0)), 0);
         return {
           ...x,
           open: false,
@@ -379,7 +417,10 @@ Component({
           formattedSalary: formatMoney(total),
           details,
           // 同款工序分组：同一款号 >3 条时二次折叠
-          groups: groupDetailsByStyle(details)
+          groups: groupDetailsByStyle(details),
+          // 补贴/扣款单独区块
+          allowanceList,
+          allowanceTotalText: formatMoney(allowanceTotal)
         };
       });
 
@@ -622,13 +663,303 @@ Component({
           wx.showLoading({ title: '删除中...', mask: true });
           try {
             const db = wx.cloud.database();
-            await db.collection('misc_fees').doc(fee._id).remove();
+            // 先取完整快照写撤销日志（杂费是物理删除：先记后删；删除失败则补偿删日志，保持两边一致）
+            const feeSnap = await db.collection('misc_fees').doc(fee._id).get().catch(() => null);
+            const f = (feeSnap && feeSnap.data) || fee;
+            const log = await dbUtils.addDocument('revoke_logs', {
+              originalDetailId: fee._id, modifyType: '删除杂费',
+              snapshot: { kind: 'fee', fee: f },
+              summary: `杂费：${f.name || ''} · ¥${f.totalAmount}`,
+              oldValue: f.totalAmount || 0,
+              newValue: 0, operator: '管理员', operateTime: new Date(),
+              status: 'active'
+            });
+            try {
+              await db.collection('misc_fees').doc(fee._id).remove();
+            } catch (err2) {
+              await db.collection('revoke_logs').doc(log._id).remove().catch(() => {});
+              throw err2;
+            }
             wx.hideLoading();
             wx.showToast({ title: '已删除', icon: 'success' });
             this._loadMiscFees(true);
           } catch (err) {
             wx.hideLoading();
             this.showError('删除失败', err);
+          }
+        }
+      });
+    },
+
+    // ================= 工人补贴/扣款 =================
+    // 打开补贴主弹窗（加载云端共享预设）
+    async openAllowance(e) {
+      const { id, name } = e.currentTarget.dataset;
+      this.setData({
+        showAllowanceModal: true,
+        modalClosing: false,
+        allowanceTarget: { id, name: name || '工人' },
+        allowancePresets: [],
+        showAllowanceForm: false,
+        showPresetForm: false,
+        editingAllowance: null,
+        selectedPresetIndex: -1,
+        selectedPresetText: ''
+      });
+      this._inlineAllowance = false;
+      await this._loadAllowancePresets();
+    },
+    async _loadAllowancePresets() {
+      try {
+        const db = wx.cloud.database();
+        const res = await dbUtils.getAll(() =>
+          db.collection('allowance_presets').orderBy('createdAt', 'asc')
+        );
+        const presets = (res.data || []).map(p => ({
+          ...p,
+          defaultAmountText: formatMoney(Number(p.defaultAmount || 0))
+        }));
+        if (this.data.showAllowanceModal) this.setData({ allowancePresets: presets, selectedPresetIndex: -1, selectedPresetText: '' });
+      } catch (e) {
+        console.warn('加载补贴预设失败', e);
+      }
+    },
+    closeAllowanceModal() {
+      this._animateModalClose('showAllowanceModal');
+    },
+    // 点选/取消点选预设（再次点同一行取消）；选中的预设由底部「确定添加」直接落库
+    tapPreset(e) {
+      const idx = Number(e.currentTarget.dataset.index);
+      const next = this.data.selectedPresetIndex === idx ? -1 : idx;
+      const p = next >= 0 ? this.data.allowancePresets[next] : null;
+      this.setData({
+        selectedPresetIndex: next,
+        selectedPresetText: p ? `${p.name || ''} ¥${p.defaultAmountText || '0.00'}` : ''
+      });
+    },
+    // 确定添加：把选中预设直接录为该工人的补贴/扣款（默认金额有效时一键落库；
+    // 预设没填默认金额时退回表单让用户补金额，等价旧"点预设填入"路径）
+    async confirmAddPreset() {
+      const idx = this.data.selectedPresetIndex;
+      const p = idx >= 0 ? this.data.allowancePresets[idx] : null;
+      if (!p) return wx.showToast({ title: '请先点选一个预设', icon: 'none' });
+      const pv = Number(p.defaultAmount) || 0;
+      const form = {
+        name: p.name || '',
+        kind: pv < 0 ? 'sub' : 'add',
+        amount: pv ? String(Math.abs(pv)) : '',
+        remark: p.remark || ''
+      };
+      if (!pv) {
+        this.setData({ showAllowanceForm: true, editingAllowance: null, allowanceForm: form });
+        return;
+      }
+      // 复用 saveAllowance 走新增分支（editingAllowance=null，目标是主弹窗工人），其 loading 遮罩天然防连点
+      this.setData({ editingAllowance: null, allowanceForm: form });
+      await this.saveAllowance();
+    },
+    // 空白补贴（不基于预设）
+    openBlankAllowance() {
+      this.setData({
+        showAllowanceForm: true,
+        editingAllowance: null,
+        allowanceForm: { name: '', amount: '', remark: '', kind: 'add' }
+      });
+    },
+    // 编辑已有补贴（入口在工人明细的补贴区块）
+    openEditAllowance(e) {
+      const al = e.currentTarget.dataset.al;
+      if (!al) return;
+      const av = Number(al.allowanceAmount != null ? al.allowanceAmount : al.subtotal) || 0;
+      this._inlineAllowance = true;
+      this.setData({
+        showAllowanceModal: true,
+        showAllowanceForm: true,
+        editingAllowance: al,
+        allowanceForm: {
+          name: al.allowanceName || al.processName || '',
+          kind: av < 0 ? 'sub' : 'add',
+          amount: av ? String(Math.abs(av)) : '',
+          remark: al.allowanceRemark || al.remark || ''
+        }
+      });
+    },
+    inputAllowance(e) {
+      const { field } = e.currentTarget.dataset;
+      this.setData({ allowanceForm: { ...this.data.allowanceForm, [field]: e.detail.value } });
+    },
+    // 切换 补贴(+)/扣款(-)；金额只输绝对值，符号由类型决定，避免手机 digit 键盘无负号
+    setAllowanceKind(e) {
+      this.setData({ 'allowanceForm.kind': e.currentTarget.dataset.kind });
+    },
+    closeAllowanceForm() {
+      // 从明细区块直接进入的编辑：返回时整个关闭；从主弹窗进入的：回到预设列表
+      if (this._inlineAllowance) {
+        this._inlineAllowance = false;
+        this.setData({ showAllowanceModal: false, showAllowanceForm: false, editingAllowance: null });
+      } else {
+        this.setData({ showAllowanceForm: false, editingAllowance: null });
+      }
+    },
+    async saveAllowance() {
+      const { allowanceForm, editingAllowance, allowanceTarget, month } = this.data;
+      const name = (allowanceForm.name || '').trim();
+      if (!name) return wx.showToast({ title: '请输入补贴名称', icon: 'none' });
+      const absAmount = Math.abs(Number(allowanceForm.amount));
+      if (!Number.isFinite(absAmount) || absAmount === 0) {
+        return wx.showToast({ title: '请输入有效金额', icon: 'none' });
+      }
+      const amount = allowanceForm.kind === 'sub' ? -absAmount : absAmount;
+      // 编辑时以补贴记录自身的归属为准；新增时以主弹窗目标工人为准
+      const target = editingAllowance
+        ? { id: editingAllowance.workerId, name: editingAllowance.workerName }
+        : allowanceTarget;
+      if (!target || !target.id) return wx.showToast({ title: '工人信息缺失', icon: 'none' });
+      wx.showLoading({ title: '保存中...', mask: true });
+      try {
+        const payload = {
+          workerId: target.id,
+          workerName: target.name || '',
+          month,
+          name,
+          amount: Math.round(amount * 100) / 100,
+          remark: (allowanceForm.remark || '').trim(),
+          updateTime: new Date().toISOString()
+        };
+        if (editingAllowance && editingAllowance.detailId) {
+          await dbUtils.updateWithVersion('worker_allowances', editingAllowance.detailId, Number(editingAllowance._version || 0), payload);
+        } else {
+          payload.createTime = new Date().toISOString();
+          await dbUtils.addDocument('worker_allowances', payload);
+        }
+        wx.hideLoading();
+        wx.showToast({ title: '已保存' });
+        this.setData({ showAllowanceForm: false, showAllowanceModal: false, editingAllowance: null });
+        this.load(true, true);
+      } catch (e) {
+        wx.hideLoading();
+        this.showError('保存补贴失败', e);
+      }
+    },
+    // 删除补贴（物理删除 + 撤销日志，参照杂费）
+    deleteAllowance(e) {
+      const al = e.currentTarget.dataset.al;
+      if (!al || !al.detailId) return;
+      wx.showModal({
+        title: '确认删除',
+        content: `确定删除“${al.allowanceName || al.processName}”（¥${al.subtotalText}）吗？`,
+        confirmColor: '#FF4D4F',
+        success: async (res) => {
+          if (!res.confirm) return;
+          wx.showLoading({ title: '删除中...', mask: true });
+          try {
+            const db = wx.cloud.database();
+            const snap = await db.collection('worker_allowances').doc(al.detailId).get().catch(() => null);
+            const f = (snap && snap.data) || al;
+            const log = await dbUtils.addDocument('revoke_logs', {
+              originalDetailId: al.detailId, modifyType: '删除补贴',
+              snapshot: { kind: 'allowance', allowance: f },
+              summary: `补贴：${f.name || ''} · ¥${f.amount}`,
+              oldValue: f.amount || 0, newValue: 0,
+              operator: '管理员', operateTime: new Date(), status: 'active'
+            });
+            try {
+              await db.collection('worker_allowances').doc(al.detailId).remove();
+            } catch (e2) {
+              await db.collection('revoke_logs').doc(log._id).remove().catch(() => {});
+              throw e2;
+            }
+            wx.hideLoading();
+            wx.showToast({ title: '已删除' });
+            this.load(true, true);
+          } catch (err) {
+            wx.hideLoading();
+            this.showError('删除补贴失败', err);
+          }
+        }
+      });
+    },
+
+    // ================= 补贴预设管理 =================
+    openPresetForm() {
+      this.setData({
+        showPresetForm: true,
+        editingPreset: null,
+        presetForm: { name: '', defaultAmount: '', remark: '', kind: 'add' }
+      });
+    },
+    openEditPreset(e) {
+      const p = this.data.allowancePresets[Number(e.currentTarget.dataset.index)];
+      if (!p) return;
+      const pv = Number(p.defaultAmount) || 0;
+      this.setData({
+        showPresetForm: true,
+        editingPreset: p,
+        presetForm: {
+          name: p.name || '',
+          kind: pv < 0 ? 'sub' : 'add',
+          defaultAmount: pv ? String(Math.abs(pv)) : '',
+          remark: p.remark || ''
+        }
+      });
+    },
+    inputPreset(e) {
+      const { field } = e.currentTarget.dataset;
+      this.setData({ presetForm: { ...this.data.presetForm, [field]: e.detail.value } });
+    },
+    setPresetKind(e) {
+      this.setData({ 'presetForm.kind': e.currentTarget.dataset.kind });
+    },
+    closePresetForm() {
+      this.setData({ showPresetForm: false, editingPreset: null });
+    },
+    async savePreset() {
+      const { presetForm, editingPreset } = this.data;
+      const name = (presetForm.name || '').trim();
+      if (!name) return wx.showToast({ title: '请输入预设名称', icon: 'none' });
+      const absDefault = Math.abs(Number(presetForm.defaultAmount));
+      if (!Number.isFinite(absDefault) || absDefault === 0) {
+        return wx.showToast({ title: '请输入默认金额', icon: 'none' });
+      }
+      const defaultAmount = presetForm.kind === 'sub' ? -absDefault : absDefault;
+      wx.showLoading({ title: '保存中...', mask: true });
+      try {
+        const payload = {
+          name,
+          defaultAmount: Math.round(defaultAmount * 100) / 100,
+          remark: (presetForm.remark || '').trim(),
+          updateTime: new Date().toISOString()
+        };
+        if (editingPreset && editingPreset._id) {
+          await dbUtils.updateWithVersion('allowance_presets', editingPreset._id, Number(editingPreset._version || 0), payload);
+        } else {
+          payload.createTime = new Date().toISOString();
+          await dbUtils.addDocument('allowance_presets', payload);
+        }
+        wx.hideLoading();
+        wx.showToast({ title: '已保存' });
+        this.setData({ showPresetForm: false, editingPreset: null });
+        await this._loadAllowancePresets();
+      } catch (e) {
+        wx.hideLoading();
+        this.showError('保存预设失败', e);
+      }
+    },
+    deletePreset(e) {
+      const p = this.data.allowancePresets[Number(e.currentTarget.dataset.index)];
+      if (!p || !p._id) return;
+      wx.showModal({
+        title: '确认删除预设',
+        content: `确定删除预设“${p.name}”吗？已用该预设添加的补贴不受影响。`,
+        confirmColor: '#FF4D4F',
+        success: async (res) => {
+          if (!res.confirm) return;
+          try {
+            await dbUtils.deleteDocumentWithLock('allowance_presets', p._id, Number(p._version || 0));
+            wx.showToast({ title: '已删除' });
+            await this._loadAllowancePresets();
+          } catch (err) {
+            this.showError('删除预设失败', err);
           }
         }
       });
@@ -672,19 +1003,28 @@ Component({
 
     async saveEditDetail() {
       const { editingDetail, editQty, editPrice } = this.data;
+      const isTime = editingDetail.type === 'time';
       const qty = Number(editQty);
       const price = Number(editPrice);
       if (!Number.isFinite(qty) || qty <= 0) {
-        return wx.showToast({ title: '请输入有效的完成件数', icon: 'none' });
+        return wx.showToast({ title: isTime ? '请输入有效的小时数' : '请输入有效的完成件数', icon: 'none' });
       }
       if (!Number.isFinite(price) || price <= 0) {
-        return wx.showToast({ title: '请输入有效的工序单价', icon: 'none' });
+        return wx.showToast({ title: isTime ? '请输入有效的时薪' : '请输入有效的工序单价', icon: 'none' });
       }
       wx.showLoading({ title: '保存修改中...' });
       try {
+        // 计时明细的 detailId 是 time_records 的 _id，必须走 updateTimeRecord（并同步 misc_fees 主记录）；
+        // updateDetail 固定写 work_details，对计时记录必然报"记录不存在"
         const res = await wx.cloud.callFunction({
           name: 'monthlySummary',
-          data: {
+          data: isTime ? {
+            action: 'updateTimeRecord',
+            detailId: editingDetail.detailId,
+            hours: qty,
+            hourlyRate: price,
+            expectedVersion: editingDetail._version
+          } : {
             action: 'updateDetail',
             detailId: editingDetail.detailId,
             completedQuantity: qty,
@@ -710,28 +1050,44 @@ Component({
 
     deleteDetail(e) {
       const detail = e.currentTarget.dataset.detail;
+      const isTime = detail.type === 'time';
+      const qtyText = isTime ? `${detail.hours || 0} 小时` : `${detail.quantity} 件`;
+      const title = isTime ? '确认删除此计时记录？' : '确认删除此工票？';
       wx.showModal({
-        title: '确认删除此工票？',
-        content: `款号：${detail.styleNumber || '未填写'}\n工序：${detail.processName || '未填写'}\n件数：${detail.quantity} 件 (¥${detail.subtotalText})`,
+        title,
+        content: `款号：${detail.styleNumber || '未填写'}\n工序：${detail.processName || '未填写'}\n数量：${qtyText} (¥${detail.subtotalText})`,
         confirmColor: '#FF4D4F',
         confirmText: '删除',
         success: async (res) => {
           if (res.confirm) {
             wx.showLoading({ title: '正在删除...' });
             try {
-              await wx.cloud.callFunction({
+              const res = await wx.cloud.callFunction({
                 name: 'monthlySummary',
                 data: {
                   action: 'deleteDetail',
-                  detailId: detail.detailId
+                  detailId: detail.detailId,
+                  type: isTime ? 'time' : 'piece'
                 }
               });
+              const result = res.result || {};
+              if (result.success === false) {
+                // 服务端结构化失败（如并发冲突）：给出明确提示并刷新列表显示真状态
+                wx.hideLoading();
+                wx.showModal({
+                  title: result.conflict ? '数据已被他人修改' : '删除失败',
+                  content: result.message || '请刷新后重试',
+                  showCancel: false,
+                  success: () => this.load(true, true)
+                });
+                return;
+              }
               wx.hideLoading();
-              wx.showToast({ title: '工票已删除' });
+              wx.showToast({ title: isTime ? '计时记录已删除' : '工票已删除' });
               this.load(true, true);
             } catch (err) {
               wx.hideLoading();
-              this.showError('删除工票失败', err);
+              this.showError('删除失败', err);
             }
           }
         }
@@ -895,7 +1251,7 @@ Component({
       const row = e.currentTarget.dataset.row;
       wx.showModal({
         title: '确认删除此对账款式？',
-        content: `公司：${row.companyName}\n款号：${row.styleNumber}\n应收金额：¥${row.receivableText}\n\n注意：删除后将连带删除该款号下的生产单及工票记录！`,
+        content: `公司：${row.companyName}\n款号：${row.styleNumber}\n应收金额：¥${row.receivableText}\n\n删除后将连带删除该款号的生产单、工票及计时记录。\n误删可在「撤销记录」中整体恢复。`,
         confirmColor: '#FF4D4F',
         confirmText: '确认删除',
         success: async (res) => {
@@ -910,7 +1266,7 @@ Component({
                 }
               });
               wx.hideLoading();
-              wx.showToast({ title: '已删除对账单' });
+              wx.showToast({ title: '已删除，可撤销恢复' });
               this.load(true, true);
             } catch (err) {
               wx.hideLoading();
@@ -921,26 +1277,121 @@ Component({
       });
     },
 
-    // ================= 4. 导出 Excel =================
+    // ================= 导出（Excel / PDF 可选） =================
+    // 选择导出格式（ActionSheet），取消时返回空串
+    _chooseExportFormat() {
+      return new Promise(resolve => {
+        wx.showActionSheet({
+          itemList: ['导出为 Excel', '导出为 PDF'],
+          success: (res) => resolve(res.tapIndex === 0 ? 'excel' : 'pdf'),
+          fail: () => resolve('')
+        });
+      });
+    },
+    // 打印教程：与导出按钮同排的常驻入口，随时可看
+    openPrintGuide() {
+      wx.navigateTo({ url: '/pages/print-guide/print-guide' });
+    },
+
+    // ===== 最近导出文件：最多保留 3 条，可反复打开（分享/预览/教程），不用重新导出 =====
+    // 记录一次导出；同名文件视为同一次导出的更新（替换旧条目而不是堆叠），超出上限自动清最旧
+    recordRecentExport(fileID, fileName, format) {
+      const list = (this.data.recentExports || []).filter(x => x.fileName !== fileName);
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const timeText = `${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+      list.unshift({ fileID, fileName, format, timeText });
+      const capped = list.slice(0, RECENT_EXPORT_LIMIT);
+      this.setData({ recentExports: capped });
+      try { wx.setStorageSync('recentExports', capped); } catch (e) { /* 存储失败不影响本次导出 */ }
+    },
+
+    // 恢复最近导出列表（本地存储；小程序重启后仍有效，云文件本身存在云存储里）
+    restoreRecentExports() {
+      if (this.data.recentExports.length) return;
+      try {
+        const saved = wx.getStorageSync('recentExports');
+        if (Array.isArray(saved) && saved.length) {
+          this.setData({ recentExports: saved.slice(0, RECENT_EXPORT_LIMIT) });
+        }
+        wx.removeStorageSync('lastExportedFile'); // 清掉旧版单条缓存，不留死数据
+      } catch (e) { /* 本地存储不可用时忽略 */ }
+    },
+
+    // 重新打开某条最近导出：重新走一遍"分享/预览/打印教程"选择
+    async openRecentExport(e) {
+      const item = this.data.recentExports[Number(e.currentTarget.dataset.index)];
+      if (!item || !item.fileID) return;
+      wx.showLoading({ title: '打开文件...', mask: true });
+      try {
+        await this._openExportedFile(item.fileID, item.format);
+      } catch (err) {
+        this.showError('打开导出文件失败（文件可能已被删除，请重新导出）', err);
+      } finally {
+        wx.hideLoading();
+      }
+    },
+
+    // 下载导出文件后处理：优先提供"发送给微信好友"（wx.shareFileMessage，月底结工资
+    // 可把工资单/对账单直接私发给工人/公司），不支持分享或选择预览时走 openDocument。
+    async _openExportedFile(fileID, format) {
+      const download = await wx.cloud.downloadFile({ fileID });
+      const filePath = download.tempFilePath;
+      // 从 fileID 尾部取原始文件名（exports/2026-10-工资与对账.xlsx），分享出去显示这个名称
+      let rawName = String(fileID || '').split('/').pop() || '';
+      try { rawName = decodeURIComponent(rawName); } catch (e) { /* 保留原名 */ }
+      const ext = format === 'pdf' ? 'pdf' : 'xlsx';
+      const fileName = new RegExp('\\.' + ext + '$', 'i').test(rawName) ? rawName : ('导出文件.' + ext);
+      // 记录进"最近导出"列表（最多 3 条）：页面上常驻，可反复打开（分享/预览/教程），无需重新导出
+      this.recordRecentExport(fileID, fileName, format);
+      // showLoading 遮罩会挡住 ActionSheet/分享面板，先关掉（调用方的 finally 兜底重关无害）
+      wx.hideLoading();
+      if (typeof wx.shareFileMessage === 'function') {
+        const tap = await new Promise(resolve => wx.showActionSheet({
+          itemList: ['发送给微信好友', '预览文件', '打印教程'],
+          success: r => resolve(r.tapIndex),
+          fail: () => resolve(-1)
+        }));
+        if (tap === -1) return; // 用户取消了选择
+        if (tap === 2) {
+          // 文件刚到手、正要打印的时机给教程：解决"铺不满/散页"类打印设置问题
+          wx.navigateTo({ url: '/pages/print-guide/print-guide' });
+          return;
+        }
+        if (tap === 0) {
+          try {
+            await wx.shareFileMessage({ filePath, fileName });
+            return;
+          } catch (shareErr) {
+            // 用户取消分享则安静返回；其他失败（如 PC 端/基础库不支持）降级为预览，保证文件始终能拿到
+            const msg = String((shareErr && shareErr.errMsg) || '');
+            if (msg.indexOf('cancel') >= 0) return;
+            console.warn('[导出] 分享失败，降级为预览:', shareErr);
+          }
+        }
+      }
+      await wx.openDocument({
+        filePath,
+        fileType: ext,
+        showMenu: true
+      });
+    },
     async exportExcel() {
       if (this.data.isExporting) return;
+      const format = await this._chooseExportFormat();
+      if (!format) return;
       this.setData({ isExporting: true, exportingKey: 'all' });
-      wx.showLoading({ title: '正在生成 Excel...', mask: true });
+      wx.showLoading({ title: format === 'pdf' ? '正在生成 PDF...' : '正在生成 Excel...', mask: true });
       try {
         const response = await wx.cloud.callFunction({
           name: 'monthlySummary',
-          data: { month: this.data.month, action: 'export' }
+          data: { month: this.data.month, action: 'export', format }
         });
         const fileID = response.result?.fileID;
         if (!fileID) throw new Error('未生成导出文件');
-        const download = await wx.cloud.downloadFile({ fileID });
-        await wx.openDocument({
-          filePath: download.tempFilePath,
-          fileType: 'xlsx',
-          showMenu: true
-        });
+        await this._openExportedFile(fileID, format);
       } catch (e) {
-        this.showError('导出 Excel 失败', e);
+        this.showError(format === 'pdf' ? '导出 PDF 失败' : '导出 Excel 失败', e);
       } finally {
         this.setData({ isExporting: false, exportingKey: '' });
         wx.hideLoading();
@@ -950,6 +1401,8 @@ Component({
     async exportWorker(e) {
       if (this.data.isExporting) return;
       const { id, name } = e.currentTarget.dataset;
+      const format = await this._chooseExportFormat();
+      if (!format) return;
       const exportKey = `worker_${id || name}`;
       const displayName = name || '工人';
       this.setData({ isExporting: true, exportingKey: exportKey });
@@ -961,17 +1414,13 @@ Component({
             month: this.data.month,
             action: 'exportWorker',
             workerId: id,
-            workerName: name
+            workerName: name,
+            format
           }
         });
         const fileID = response.result?.fileID;
         if (!fileID) throw new Error('未生成导出文件');
-        const download = await wx.cloud.downloadFile({ fileID });
-        await wx.openDocument({
-          filePath: download.tempFilePath,
-          fileType: 'xlsx',
-          showMenu: true
-        });
+        await this._openExportedFile(fileID, format);
       } catch (e) {
         this.showError('单人导出失败', e);
       } finally {
@@ -983,6 +1432,8 @@ Component({
     async exportCompany(e) {
       if (this.data.isExporting) return;
       const { id, name } = e.currentTarget.dataset;
+      const format = await this._chooseExportFormat();
+      if (!format) return;
       const exportKey = `company_${id || name}`;
       const displayName = name || '公司对账单';
       this.setData({ isExporting: true, exportingKey: exportKey });
@@ -994,17 +1445,13 @@ Component({
             month: this.data.month,
             action: 'exportCompany',
             companyId: id,
-            companyName: name
+            companyName: name,
+            format
           }
         });
         const fileID = response.result?.fileID;
         if (!fileID) throw new Error('未生成导出文件');
-        const download = await wx.cloud.downloadFile({ fileID });
-        await wx.openDocument({
-          filePath: download.tempFilePath,
-          fileType: 'xlsx',
-          showMenu: true
-        });
+        await this._openExportedFile(fileID, format);
       } catch (e) {
         this.showError('对账单导出失败', e);
       } finally {
@@ -1028,17 +1475,19 @@ Component({
       if (isExporting) return;
       if (!rangeStart || !rangeEnd) return wx.showToast({ title: '请选择起止日期', icon: 'none' });
       if (rangeStart > rangeEnd) return wx.showToast({ title: '开始日期不能晚于结束日期', icon: 'none' });
-      this.setData({ showRangeModal: false, isExporting: true, exportingKey: 'range' });
-      wx.showLoading({ title: '正在生成 Excel...', mask: true });
+      this.setData({ showRangeModal: false });
+      const format = await this._chooseExportFormat();
+      if (!format) return;
+      this.setData({ isExporting: true, exportingKey: 'range' });
+      wx.showLoading({ title: format === 'pdf' ? '正在生成 PDF...' : '正在生成 Excel...', mask: true });
       try {
         const response = await wx.cloud.callFunction({
           name: 'monthlySummary',
-          data: { action: 'exportRange', startDate: rangeStart, endDate: rangeEnd }
+          data: { action: 'exportRange', startDate: rangeStart, endDate: rangeEnd, format }
         });
         const fileID = response.result?.fileID;
         if (!fileID) throw new Error('未生成导出文件');
-        const download = await wx.cloud.downloadFile({ fileID });
-        await wx.openDocument({ filePath: download.tempFilePath, fileType: 'xlsx', showMenu: true });
+        await this._openExportedFile(fileID, format);
       } catch (e) {
         this.showError('自定义时间导出失败', e);
       } finally {
@@ -1118,31 +1567,40 @@ Component({
       const remarkText = String(detailNoteContent || '').trim();
       wx.showLoading({ title: '保存中...' });
       try {
-        const db = wx.cloud.database();
-        // 先查询当前工票版本号，实现乐观锁
         const detailId = editingDetailForNote.detailId;
-        let currentVersion = 0;
-        try {
-          const snap = await db.collection('work_details').doc(detailId).get();
-          currentVersion = Number(snap.data?._version || 0);
-        } catch (e) {
-          console.warn('查询工票版本失败，使用默认版本0', e);
-        }
-        // 使用乐观锁更新备注
-        try {
-          await dbUtils.updateWithVersion('work_details', detailId, currentVersion, { remark: remarkText });
-        } catch (conflictErr) {
-          if (dbUtils.isConflict(conflictErr)) {
-            wx.hideLoading();
-            wx.showModal({
-              title: '数据已被他人修改',
-              content: '这条工票刚刚被另一位管理员修改过，为避免覆盖，请刷新后重试。',
-              showCancel: false,
-              success: () => this.load(true, true)
-            });
-            return;
+        if (editingDetailForNote.type === 'time') {
+          // 计时明细存放在 time_records（detailId 不是 work_details 的 _id），走专用云函数改备注，
+          // 由云函数一并同步 misc_fees 主记录
+          await wx.cloud.callFunction({
+            name: 'monthlySummary',
+            data: { action: 'updateTimeRecord', detailId, remark: remarkText }
+          });
+        } else {
+          const db = wx.cloud.database();
+          // 先查询当前工票版本号，实现乐观锁
+          let currentVersion = 0;
+          try {
+            const snap = await db.collection('work_details').doc(detailId).get();
+            currentVersion = Number(snap.data?._version || 0);
+          } catch (e) {
+            console.warn('查询工票版本失败，使用默认版本0', e);
           }
-          throw conflictErr;
+          // 使用乐观锁更新备注
+          try {
+            await dbUtils.updateWithVersion('work_details', detailId, currentVersion, { remark: remarkText });
+          } catch (conflictErr) {
+            if (dbUtils.isConflict(conflictErr)) {
+              wx.hideLoading();
+              wx.showModal({
+                title: '数据已被他人修改',
+                content: '这条工票刚刚被另一位管理员修改过，为避免覆盖，请刷新后重试。',
+                showCancel: false,
+                success: () => this.load(true, true)
+              });
+              return;
+            }
+            throw conflictErr;
+          }
         }
         this.closeDetailNoteModal();
         wx.hideLoading();
@@ -1190,6 +1648,7 @@ function groupDetailsByStyle(details) {
   const groups = [];
   const index = {};
   (details || []).forEach(d => {
+    if (d.type === 'allowance') return; // 补贴/扣款单独区块展示，不进款号分组
     const key = String(d.styleNumber || '未知款号');
     if (!index[key]) {
       index[key] = { styleNumber: key, count: 0, expanded: false, items: [] };

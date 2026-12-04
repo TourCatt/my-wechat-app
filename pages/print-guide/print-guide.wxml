@@ -1,0 +1,84 @@
+<!-- 工资单打印教程：纯静态长页，字号按适老化放大；"示意图"用样式模拟界面，无需图片文件 -->
+<view class="page">
+  <!-- 顶部：打印三要素 + 导出界面示意 -->
+  <view class="card hero">
+    <view class="hero-title">🖨️ 打印工资单，记住三件事</view>
+    <view class="key-points">
+      <view class="key-point" wx:for="{{keyPoints}}" wx:key="*this">
+        <text class="kp-num">{{index + 1}}</text>
+        <text class="kp-text">{{item}}</text>
+      </view>
+    </view>
+    <view class="hero-tip">⚠️ 先导出 PDF：导出工资单时选「导出为 PDF」。Excel 是在电脑上改数字用的，直接打印会乱码错位。工资单是竖版的，按这三件事设置，一张 A4 正好打完。</view>
+
+    <view class="mock">
+      <view class="mock-caption">{{exportMock.caption}}</view>
+      <view class="mock-row {{item.ok ? 'ok' : ''}}" wx:for="{{exportMock.rows}}" wx:for-item="item" wx:key="t">
+        <text class="mock-row-text">{{item.t}}</text>
+        <text wx:if="{{item.ok}}" class="mock-row-flag">✓ 就选这个</text>
+      </view>
+    </view>
+  </view>
+
+  <!-- 路线卡片 -->
+  <view class="card route" wx:for="{{routes}}" wx:for-item="route" wx:key="id">
+    <view class="route-head">
+      <text class="route-icon">{{route.icon}}</text>
+      <view class="route-title-wrap">
+        <view class="route-title">
+          <text>{{route.title}}</text>
+          <text wx:if="{{route.badge}}" class="badge {{route.badge === '推荐' ? 'badge-hot' : 'badge-soft'}}">{{route.badge}}</text>
+        </view>
+        <view class="route-intro">{{route.intro}}</view>
+      </view>
+    </view>
+
+    <view class="step-group" wx:for="{{route.groups}}" wx:for-item="group" wx:key="name">
+      <view class="group-name">{{group.name}}</view>
+      <view class="step" wx:for="{{group.steps}}" wx:for-item="step" wx:key="*this">
+        <text class="step-num">{{index + 1}}</text>
+        <text class="step-text">{{step}}</text>
+      </view>
+    </view>
+
+    <!-- 微信菜单示意（仅路线一） -->
+    <view class="mock" wx:if="{{route.menuMock}}">
+      <view class="mock-caption">{{route.menuMock.caption}}</view>
+      <view class="mock-row {{item.ok ? 'ok' : ''}}" wx:for="{{route.menuMock.rows}}" wx:for-item="item" wx:key="t">
+        <text class="mock-row-text">{{item.t}}</text>
+        <view class="mock-row-right">
+          <text wx:if="{{item.tag}}" class="mock-row-tag">{{item.tag}}</text>
+          <text wx:if="{{item.ok}}" class="mock-row-flag">✓</text>
+        </view>
+      </view>
+    </view>
+
+    <view class="callout">🖨️ 打印时选：{{route.printSetting}}</view>
+    <view class="extra-tip" wx:if="{{route.extra}}">{{route.extra}}</view>
+  </view>
+
+  <!-- 打印设置面板示意 -->
+  <view class="card">
+    <view class="mock flat">
+      <view class="mock-caption">{{settingsMock.caption}}</view>
+      <view class="mock-row ok" wx:for="{{settingsMock.rows}}" wx:for-item="item" wx:key="k">
+        <text class="mock-row-text">{{item.k}}</text>
+        <view class="mock-row-right">
+          <text class="mock-row-text strong">{{item.v}}</text>
+          <text class="mock-row-flag">✓</text>
+        </view>
+      </view>
+    </view>
+  </view>
+
+  <!-- 常见问题 -->
+  <view class="card faq">
+    <view class="faq-title">❓ 打印不对？对照找原因</view>
+    <view class="faq-item" wx:for="{{faqs}}" wx:for-item="item" wx:key="q">
+      <view class="faq-q">问：{{item.q}}</view>
+      <view class="faq-a">答：{{item.a}}</view>
+    </view>
+  </view>
+
+  <view class="foot-note">{{footNote}}</view>
+</view>

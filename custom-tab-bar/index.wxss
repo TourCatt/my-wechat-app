@@ -1,4 +1,15 @@
 /* ===== 滑块式底部导航 ===== */
+/* 底衬：与页面同色，填满悬浮胶囊下方到屏幕底的空隙（含安全区），滚动内容不再露出 */
+.tab-bottom-veil {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: calc(16rpx + env(safe-area-inset-bottom) + 4rpx);
+  background: #FDF8F3;
+  z-index: 9;
+}
+
 .bottom-tab-bar {
   position: fixed;
   left: 24rpx;
@@ -15,12 +26,12 @@
   z-index: 10;
 }
 
-/* 1. 滑动滑块（核心动画：GPU transform + 丝滑缓动曲线） */
+/* 1. 滑动滑块（核心动画：GPU transform + 丝滑缓动曲线）；4 个 tab → 每格 (100%-16rpx)/4 */
 .nav-slider {
   position: absolute;
   left: 8rpx;
   top: 8rpx;
-  width: calc((100% - 16rpx) / 3);
+  width: calc((100% - 16rpx) / 4);
   height: 84rpx;
   background: #D06E28;
   border-radius: 20rpx;
@@ -76,15 +87,15 @@
   animation: navTap 0.24s ease-out;
 }
 
-.nav-item text {
-  font-size: 32rpx;
+.nav-item .nav-label {
+  font-size: 28rpx;
   color: #5D4037;
   font-weight: 600;
   transition: color 0.3s ease;
 }
 
 /* 选中态文字变白 */
-.nav-item.active-text text {
+.nav-item.active-text .nav-label {
   color: #ffffff;
   font-weight: 700;
 }

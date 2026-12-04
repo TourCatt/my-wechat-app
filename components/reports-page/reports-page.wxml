@@ -50,7 +50,7 @@
     </view>
   </view>
 
-  <!-- 导出按钮区：全部报表 / 自定义时间 左右并排 -->
+  <!-- 导出按钮区：导出报表 / 打印教程 / 自定义导出 三键同排同款 -->
   <view class="export-btns-row">
     <button
       class="export-btn press-scale {{isExporting && exportingKey==='all' ? 'btn-disabled' : ''}}"
@@ -58,7 +58,12 @@
       bindtap="exportExcel"
     >
       <text wx:if="{{!isExporting || exportingKey!=='all'}}" class="btn-icon">📊</text>
-      <text>{{isExporting && exportingKey==='all' ? '全月报表生成中...' : '导出本月报表'}}</text>
+      <text>{{isExporting && exportingKey==='all' ? '生成中...' : '导出报表'}}</text>
+    </button>
+
+    <button class="export-btn press-scale" bindtap="openPrintGuide">
+      <text class="btn-icon">🖨️</text>
+      <text>打印教程</text>
     </button>
 
     <button
@@ -67,8 +72,20 @@
       bindtap="openRangeExport"
     >
       <text wx:if="{{!isExporting || exportingKey!=='range'}}" class="btn-icon">📅</text>
-      <text>{{isExporting && exportingKey==='range' ? '时间段报表生成中...' : '自定义时间导出'}}</text>
+      <text>{{isExporting && exportingKey==='range' ? '生成中...' : '自定义导出'}}</text>
     </button>
+  </view>
+
+  <!-- 最近导出：最多保留 3 条，超出自动清最旧；点"打开"重新弹出 分享/预览/打印教程 -->
+  <view wx:if="{{recentExports.length}}" class="recent-exports">
+    <view class="recent-row" wx:for="{{recentExports}}" wx:for-item="item" wx:key="fileID">
+      <text class="recent-icon">📄</text>
+      <view class="recent-main">
+        <view class="recent-name">{{item.fileName}}</view>
+        <view class="recent-time">{{item.timeText}} 导出</view>
+      </view>
+      <button class="recent-open press-scale" data-index="{{index}}" bindtap="openRecentExport">打开</button>
+    </view>
   </view>
 
   <!-- 子内容区：左右滑动切换（工人工资 / 公司对账），每个子项内独立纵向滚动 + 下拉刷新 -->
@@ -163,8 +180,12 @@
                     <view class="line-style-row">
                       <text class="line-style">{{detail.styleNumber}}</text>
                       <text class="line-process">{{detail.processName}}</text>
+                      <text wx:if="{{detail.type === 'time'}}" class="time-tag">计时</text>
                     </view>
-                    <view class="line-sub">
+                    <view wx:if="{{detail.type === 'time'}}" class="line-sub">
+                      ⏱ {{detail.hours}} 小时 × ¥{{detail.unitPriceText}} · {{detail.timeDate}}
+                    </view>
+                    <view wx:else class="line-sub">
                       {{detail.garment}} · {{detail.color}} · {{detail.quantity}} 件 × ¥{{detail.unitPriceText}}
                     </view>
                     <view wx:if="{{detail.remark}}" class="detail-remark">
@@ -191,18 +212,45 @@
                 <text class="group-toggle-text">{{group.expanded ? '收起 ▲' : '展开全部 ' + group.count + ' 条工序'}}</text>
               </view>
             </view>
+
+            <!-- 补贴/扣款区块（独立于款号分组） -->
+            <view wx:if="{{item.allowanceList.length}}" class="allowance-section">
+              <view class="allowance-head">
+                <text class="allowance-title">补贴 / 扣款</text>
+                <text class="allowance-head-total">小计 ¥{{item.allowanceTotalText}}</text>
+              </view>
+              <view class="allowance-line" wx:for="{{item.allowanceList}}" wx:key="detailId" wx:for-item="al">
+                <view class="al-left">
+                  <view class="al-name-row">
+                    <text class="al-name">{{al.allowanceName}}</text>
+                  </view>
+                  <view wx:if="{{al.allowanceRemark}}" class="al-sub">{{al.allowanceRemark}}</view>
+                </view>
+                <view class="al-right">
+                  <text class="al-amount {{al.allowanceAmount < 0 ? 'minus' : 'plus'}}">{{al.allowanceAmount < 0 ? '－' : '＋'}}¥{{al.absAmountText}}</text>
+                  <view class="al-actions">
+                    <view class="act-btn edit-act press-scale" data-al="{{al}}" catchtap="openEditAllowance">编辑</view>
+                    <view class="act-btn del-act press-scale" data-al="{{al}}" catchtap="deleteAllowance">删除</view>
+                  </view>
+                </view>
+              </view>
+            </view>
           </view>
           
-          <!-- 底部操作栏：备注按钮 + 导出按钮 -->
-          <view class="card-bottom-bar">
+          <!-- 底部操作栏：备注 + 补贴 + 导出 -->
+          <view class="card-bottom-bar three-bar">
             <view class="action-link-btn press-scale" data-id="{{item.workerId}}" data-name="{{item.workerName}}" data-note="{{item.note}}" catchtap="openWorkerNote">
               <text class="link-icon">📝</text>
-              <text>{{item.note ? '编辑工人总备注' : '添加工人总备注'}}</text>
+              <text>{{item.note ? '编辑备注' : '添加备注'}}</text>
             </view>
-            <view 
-              class="action-link-btn primary-link press-scale {{isExporting && exportingKey==='worker_' + (item.workerId || item.workerName) ? 'btn-loading' : ''}}" 
-              data-id="{{item.workerId}}" 
-              data-name="{{item.workerName}}" 
+            <view class="action-link-btn press-scale" data-id="{{item.workerId}}" data-name="{{item.workerName}}" catchtap="openAllowance">
+              <text class="link-icon">🧧</text>
+              <text>补贴</text>
+            </view>
+            <view
+              class="action-link-btn primary-link press-scale {{isExporting && exportingKey==='worker_' + (item.workerId || item.workerName) ? 'btn-loading' : ''}}"
+              data-id="{{item.workerId}}"
+              data-name="{{item.workerName}}"
               catchtap="exportWorker"
             >
               <text class="link-icon">📥</text>
@@ -503,24 +551,24 @@
       <view class="modal-sub">{{editingDetail.styleNumber}} · {{editingDetail.processName}}</view>
       
       <view class="modal-field">
-        <label class="modal-label">完成件数 (件)</label>
+        <label class="modal-label">{{editingDetail.type === 'time' ? '工作小时数' : '完成件数 (件)'}}</label>
         <input 
           class="modal-input" 
           type="digit" 
           value="{{editQty}}" 
-          placeholder="请输入完成件数" 
+          placeholder="{{editingDetail.type === 'time' ? '请输入小时数' : '请输入完成件数'}}" 
           cursor-spacing="24"
           bindinput="inputDetailQty"
         />
       </view>
       
       <view class="modal-field">
-        <label class="modal-label">工序单价 (元/件)</label>
+        <label class="modal-label">{{editingDetail.type === 'time' ? '时薪 (元/小时)' : '工序单价 (元/件)'}}</label>
         <input 
           class="modal-input" 
           type="digit" 
           value="{{editPrice}}" 
-          placeholder="请输入工序单价" 
+          placeholder="{{editingDetail.type === 'time' ? '请输入时薪' : '请输入工序单价'}}" 
           cursor-spacing="24"
           bindinput="inputDetailPrice"
         />
@@ -663,6 +711,115 @@
         <button class="modal-btn cancel-btn press-scale" bindtap="closeMiscFeeModal">取消</button>
         <button class="modal-btn confirm-btn press-scale" bindtap="saveMiscFee">{{editingMiscFee ? '保存修改' : '确认添加'}}</button>
       </view>
+    </view>
+  </view>
+
+  <!-- 6. 工人补贴/扣款 弹窗（同一卡片内三态切换：预设列表 / 补贴表单 / 预设表单） -->
+  <view wx:if="{{showAllowanceModal}}" class="modal-mask anim-mask-in" bindtap="closeAllowanceModal">
+    <view class="modal-card anim-modal-in" style="top: calc(50% - {{keyboardHeight / 2}}px); max-height: calc(82vh - {{keyboardHeight}}px);" catchtap="stopPropagation">
+
+      <!-- 态1：共享预设列表 -->
+      <block wx:if="{{!showAllowanceForm && !showPresetForm}}">
+        <view class="modal-head">
+          <text class="modal-title">🧧 补贴 / 扣款</text>
+          <view class="modal-close" bindtap="closeAllowanceModal">✕</view>
+        </view>
+        <view class="modal-sub">工人：{{allowanceTarget.name}} · {{month}}（点选预设，一键添加）</view>
+        <scroll-view scroll-y class="modal-scroll">
+          <view wx:if="{{!allowancePresets.length}}" class="preset-empty">还没有预设，可点下方“自定义录入”，或先“新建预设”</view>
+          <view class="preset-row" wx:for="{{allowancePresets}}" wx:key="_id" wx:for-item="p" wx:for-index="pIndex">
+            <view class="preset-main press-scale {{pIndex === selectedPresetIndex ? 'selected' : ''}}" data-index="{{pIndex}}" catchtap="tapPreset">
+              <view class="preset-left">
+                <text wx:if="{{pIndex === selectedPresetIndex}}" class="preset-check">✓</text>
+                <text class="preset-name">{{p.name}}</text>
+              </view>
+              <text class="preset-amount {{p.defaultAmount < 0 ? 'minus' : ''}}">¥{{p.defaultAmountText}}</text>
+            </view>
+            <view class="preset-tools">
+              <view class="preset-tool press-scale" data-index="{{pIndex}}" catchtap="openEditPreset">✏️</view>
+              <view class="preset-tool press-scale" data-index="{{pIndex}}" catchtap="deletePreset">🗑️</view>
+            </view>
+          </view>
+        </scroll-view>
+        <!-- 有预设：主按钮=确定添加选中预设（未选中时置灰提示），次要操作并排放底排 -->
+        <view wx:if="{{allowancePresets.length}}" class="modal-actions stacked">
+          <button class="modal-btn confirm-btn press-scale {{selectedPresetIndex < 0 ? 'btn-disabled' : ''}}" bindtap="confirmAddPreset">{{selectedPresetIndex >= 0 ? '确定添加（' + selectedPresetText + '）' : '点选上方预设，一键添加'}}</button>
+          <view class="actions-row">
+            <button class="modal-btn cancel-btn press-scale" bindtap="openBlankAllowance">✍️ 自定义录入</button>
+            <button class="modal-btn cancel-btn press-scale" bindtap="openPresetForm">➕ 新建预设</button>
+          </view>
+        </view>
+        <!-- 无预设：保持原有主次按钮 -->
+        <view wx:else class="modal-actions stacked">
+          <button class="modal-btn confirm-btn press-scale" bindtap="openBlankAllowance">✍️ 自定义录入（不用预设）</button>
+          <button class="modal-btn cancel-btn press-scale" bindtap="openPresetForm">➕ 新建预设</button>
+        </view>
+      </block>
+
+      <!-- 态2：补贴/扣款表单 -->
+      <block wx:if="{{showAllowanceForm}}">
+        <view class="modal-head">
+          <text class="modal-title">{{editingAllowance ? '✏️ 编辑补贴' : '🧧 录入补贴/扣款'}}</text>
+          <view class="modal-close" bindtap="closeAllowanceForm">✕</view>
+        </view>
+        <view class="modal-sub">工人：{{editingAllowance ? editingAllowance.workerName : allowanceTarget.name}} · {{month}}</view>
+        <view class="modal-field">
+          <label class="modal-label">名称 <text class="required">*</text></label>
+          <input class="modal-input" placeholder="例如：房租补贴、全勤奖、水电扣款" value="{{allowanceForm.name}}" data-field="name" bindinput="inputAllowance" cursor-spacing="24" />
+        </view>
+        <view class="modal-field">
+          <label class="modal-label">类型 <text class="required">*</text></label>
+          <view class="kind-switch">
+            <view class="kind-btn {{allowanceForm.kind === 'add' ? 'active add' : ''}}" data-kind="add" bindtap="setAllowanceKind">补贴（+）</view>
+            <view class="kind-btn {{allowanceForm.kind === 'sub' ? 'active sub' : ''}}" data-kind="sub" bindtap="setAllowanceKind">扣款（-）</view>
+          </view>
+        </view>
+        <view class="modal-field">
+          <label class="modal-label">金额（元）<text class="required">*</text></label>
+          <input class="modal-input" type="digit" placeholder="只填金额数字，例如 50" value="{{allowanceForm.amount}}" data-field="amount" bindinput="inputAllowance" cursor-spacing="24" />
+        </view>
+        <view class="modal-field">
+          <label class="modal-label">备注（选填）</label>
+          <input class="modal-input" placeholder="补充说明" value="{{allowanceForm.remark}}" data-field="remark" bindinput="inputAllowance" cursor-spacing="24" />
+        </view>
+        <view class="modal-actions">
+          <button class="modal-btn cancel-btn press-scale" bindtap="closeAllowanceForm">返回</button>
+          <button class="modal-btn confirm-btn press-scale" bindtap="saveAllowance">{{editingAllowance ? '保存' : '确定'}}</button>
+        </view>
+      </block>
+
+      <!-- 态3：预设表单 -->
+      <block wx:if="{{showPresetForm}}">
+        <view class="modal-head">
+          <text class="modal-title">{{editingPreset ? '✏️ 编辑预设' : '➕ 新建预设'}}</text>
+          <view class="modal-close" bindtap="closePresetForm">✕</view>
+        </view>
+        <view class="modal-sub">预设三人共享，添加补贴时一键带出默认金额（金额可临时改）</view>
+        <view class="modal-field">
+          <label class="modal-label">预设名称 <text class="required">*</text></label>
+          <input class="modal-input" placeholder="例如：房租补贴" value="{{presetForm.name}}" data-field="name" bindinput="inputPreset" cursor-spacing="24" />
+        </view>
+        <view class="modal-field">
+          <label class="modal-label">类型 <text class="required">*</text></label>
+          <view class="kind-switch">
+            <view class="kind-btn {{presetForm.kind === 'add' ? 'active add' : ''}}" data-kind="add" bindtap="setPresetKind">补贴（+）</view>
+            <view class="kind-btn {{presetForm.kind === 'sub' ? 'active sub' : ''}}" data-kind="sub" bindtap="setPresetKind">扣款（-）</view>
+          </view>
+        </view>
+        <view class="modal-field">
+          <label class="modal-label">默认金额（元）<text class="required">*</text></label>
+          <input class="modal-input" type="digit" placeholder="只填金额数字，例如 50" value="{{presetForm.defaultAmount}}" data-field="defaultAmount" bindinput="inputPreset" cursor-spacing="24" />
+        </view>
+        <view class="modal-field">
+          <label class="modal-label">备注（选填）</label>
+          <input class="modal-input" placeholder="补充说明" value="{{presetForm.remark}}" data-field="remark" bindinput="inputPreset" cursor-spacing="24" />
+        </view>
+        <view class="modal-actions">
+          <button class="modal-btn cancel-btn press-scale" bindtap="closePresetForm">返回</button>
+          <button class="modal-btn confirm-btn press-scale" bindtap="savePreset">保存预设</button>
+        </view>
+      </block>
+
     </view>
   </view>
 </block>

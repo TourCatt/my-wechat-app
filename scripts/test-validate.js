@@ -165,6 +165,46 @@ console.log('T10 空数据与健壮性');
   check('缺 blocks 字段不抛错', noBlocks.ok === true, msgs(noBlocks));
 }
 
+// ============ T11 推算值提示（B0823-19 新增规则） ============
+console.log('T11 推算值(inferred)必须出现在校验卡片');
+{
+  // 汇总值误识场景：总数 1600（实际 1000），末码按推算=700 → 推算值必须报警，不能绿灯放行
+  const g = grp('', [['S', 200], ['M', 180]]);
+  g.entries.push({ name: 'L', qty: 700, inferred: true });
+  g.total = g.entries.reduce((s, e) => s + e.qty, 0); // runOcr 会按分项和重算 total
+  const res = run({ colorGroups: [g], blocks: [blk('1600', 'quantity')] });
+  check('inferred 项触发 warn', hasErr(res, 'inferred', '推算值请核对'), msgs(res));
+  check('文案带组名/码名/数量', hasErr(res, 'inferred', '「L=700」'), msgs(res));
+  check('ok 为 false（红卡 + 二次确认兜底）', res.ok === false);
+}
+{
+  const res = run({ colorGroups: [grp('', [['S', 50], ['M', 50]])], blocks: [blk('100', 'quantity')] });
+  check('无推算值不报 inferred', !hasErr(res, 'inferred'), msgs(res));
+}
+{
+  // 多色组：只报推算值所在组，且带组名前缀
+  const g1 = grp('白色', [['S', 50], ['M', 50]]);
+  const g2 = grp('黑色', [['S', 20]]);
+  g2.entries.push({ name: 'M', qty: 30, inferred: true });
+  g2.total = g2.entries.reduce((s, e) => s + e.qty, 0);
+  const res = run({ colorGroups: [g1, g2] });
+  check('多色组 inferred 报警带色名', hasErr(res, 'inferred', '黑色组'), msgs(res));
+  check('白色组不误报', res.errors.filter(e => e.type === 'inferred').length === 1, msgs(res));
+}
+
+// ============ T12 单码超大数量（B0823-21：款号 L2197 被误配为 L=2197 的最后防线） ============
+console.log('T12 单码超大数量疑似编号误配');
+{
+  const res = run({ colorGroups: [grp('', [['L', 2197]])] });
+  check('单码 2197 报警', hasErr(res, 'outlier', '疑似款号'), msgs(res));
+  const ok1 = run({ colorGroups: [grp('', [['M', 50]])] });
+  check('单码 50 不报警', !hasErr(ok1, 'outlier'), msgs(ok1));
+  const ok2 = run({ colorGroups: [grp('', [['S', 999]])] });
+  check('单码 999（边界下）不报警', !hasErr(ok2, 'outlier'), msgs(ok2));
+  const bad = run({ colorGroups: [grp('', [['S', 1000]])] });
+  check('单码 1000（边界上）报警', hasErr(bad, 'outlier', '1000'), msgs(bad));
+}
+
 console.log('');
 console.log('结果: ' + passed + ' 通过, ' + failed + ' 失败');
 process.exit(failed ? 1 : 0);

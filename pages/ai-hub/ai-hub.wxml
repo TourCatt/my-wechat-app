@@ -1,0 +1,254 @@
+<view class="page">
+  <!-- 状态条 -->
+  <view class="card strip-card">
+    <view class="strip-row">
+      <text class="strip-title">AI 助手</text>
+      <view class="icon-btn" hover-class="hv" bindtap="toggleConfig">⚙</view>
+    </view>
+    <view class="strip-row2">
+      <view class="status {{directActive ? 'on' : ''}}">{{statusMode}}</view>
+      <button class="mini-btn ghost sm {{testing ? 'disabled' : ''}}" bindtap="testConnection">{{testing ? '测试中' : '测试连通'}}</button>
+    </view>
+    <view wx:if="{{testResult}}" class="test-result {{testResult.ok ? 'ok' : 'bad'}}">{{testResult.text}}</view>
+    <view class="hint">📷 拍照识单：新建工单拍照时自动使用当前模型，识别结果在确认页核对后入单。</view>
+  </view>
+
+  <!-- 团队统一模型横幅 -->
+  <view wx:if="{{groupModel}}" class="card group-banner">
+    <view class="gb-row">
+      <text class="gb-text">🔒 团队统一模型：{{groupModelLabel}}（全员生效）</text>
+      <text wx:if="{{isAdmin}}" class="add-link" bindtap="clearGroupModel">解除统一</text>
+    </view>
+    <view class="hint">三个人（包括你）都自动使用这个模型；要换就点下方任意模型行。</view>
+  </view>
+
+  <!-- 模型配置（可折叠） -->
+  <block wx:if="{{configOpen}}">
+    <view class="section-title">本机 Key 直连（无需部署云函数）<text wx:if="{{mode === 'direct'}}" class="cur">当前使用</text></view>
+    <view class="card" wx:for="{{providers}}" wx:key="provider" wx:for-item="pv">
+      <view class="pv-head">
+        <view class="dot {{pv.hasKey ? 'on' : ''}}"></view>
+        <text class="pv-name">{{pv.label}}</text>
+        <text wx:if="{{pv.isCustom}}" class="pv-edit" data-id="{{pv.provider}}" catchtap="openProviderModal">修改</text>
+        <text wx:if="{{pv.isCustom}}" class="pv-edit danger" data-id="{{pv.provider}}" catchtap="removeProvider">删除</text>
+        <text wx:if="{{!pv.isCustom}}" class="pv-state {{pv.hasKey ? 'ok' : ''}}">{{pv.hasKey ? '已配置' : '未配置'}}</text>
+      </view>
+      <view class="field-row" wx:if="{{!pv.isCustom}}">
+        <input class="key-input" password="{{!keyVisible[pv.provider]}}" value="{{pv.key}}" placeholder="粘贴 {{pv.label}} 的 API Key"
+               data-pv="{{pv.provider}}" bindinput="onKeyInput"/>
+        <view class="key-tool" hover-class="hv" data-pv="{{pv.provider}}" bindtap="toggleKeyVisibility">{{keyVisible[pv.provider] ? '隐藏' : '👁'}}</view>
+        <view class="key-tool" hover-class="hv" data-pv="{{pv.provider}}" bindtap="copyProviderKey">复制</view>
+        <button class="mini-btn" data-pv="{{pv.provider}}" bindtap="saveKey">保存</button>
+      </view>
+      <view class="base-url">接口：{{pv.baseUrl}}</view>
+      <view class="fetch-row">
+        <button class="mini-btn ghost {{fetching ? 'disabled' : ''}}" data-pv="{{pv.provider}}" bindtap="tapFetchModels">获取可用模型</button>
+      </view>
+      <view class="model-list" wx:if="{{pv.models.length && (!groupModel || isAdmin)}}">
+        <view class="model-row {{m.selected ? 'selected' : ''}} {{m.usable ? '' : 'disabled'}}"
+              wx:for="{{pv.models}}" wx:for-item="m" wx:key="key"
+              data-pv="{{pv.provider}}" data-key="{{m.key}}" data-custom="{{m.custom ? '1' : ''}}" bindtap="tapDirectModel">
+          <view class="radio {{m.selected ? 'on' : ''}}"></view>
+          <text class="model-label">{{m.custom ? '自定义：' : ''}}{{m.label}}</text>
+          <text wx:if="{{m.selected}}" class="cur">当前</text>
+          <text wx:if="{{m.custom}}" class="remove" data-id="{{m.key}}" data-provider="{{pv.provider}}" data-mode="direct" catchtap="tapCustomRemove">×</text>
+        </view>
+      </view>
+    </view>
+    <view class="card">
+      <button class="mini-btn ghost full" bindtap="openProviderModal">＋ 添加自定义供应商（名称 / Base URL / Key）</button>
+    </view>
+
+    <view class="section-title">云函数模式（aiService，团队共用）<text wx:if="{{mode === 'server'}}" class="cur">当前使用</text></view>
+    <view class="card">
+      <view class="status-line">状态：{{serverStatusText}}</view>
+      <view wx:if="{{directActive && serverReady}}" class="hint">当前正使用本机直连，此区为备用配置，不影响现有使用。</view>
+      <view class="keys-cloud">
+      <view class="keys-cloud-head">☁ 云端钥匙串：Key 存服务端，清缓存/换手机都不丢，爸妈零配置（至少配一个，本地直连就再也不是必需品）</view>
+      <view class="field-row"><input class="key-input" password value="{{cloudKeys.zhipu}}" placeholder="智谱 Key{{serverKeys.zhipu ? '（已配置 ✓，可覆盖）' : ''}}" data-k="zhipu" bindinput="onCloudKeyInput"/></view>
+      <view class="field-row"><input class="key-input" password value="{{cloudKeys.aliyun}}" placeholder="阿里云百炼 Key{{serverKeys.aliyun ? '（已配置 ✓，可覆盖）' : ''}}" data-k="aliyun" bindinput="onCloudKeyInput"/></view>
+      <view class="field-row"><input class="key-input" password value="{{cloudKeys.deepseek}}" placeholder="DeepSeek Key（可选）{{serverKeys.deepseek ? '（已配置 ✓，可覆盖）' : ''}}" data-k="deepseek" bindinput="onCloudKeyInput"/></view>
+      <button class="mini-btn ghost full {{savingKeys ? 'disabled' : ''}}" bindtap="saveCloudKeys">{{savingKeys ? '保存中...' : '☁ 保存到云端钥匙串'}}</button>
+      <view class="hint">保存后立即对所有人生效；Key 只存在服务端，永不下发给手机。</view>
+    </view>
+      <view class="fetch-row">
+        <button class="mini-btn ghost {{fetching ? 'disabled' : ''}}" bindtap="tapFetchServerModels">获取服务商可用模型（自选）</button>
+      </view>
+      <view class="model-list" wx:if="{{!groupModel || isAdmin}}">
+        <view class="model-row {{mode === 'server' && storedKey === '' ? 'selected' : ''}}" bindtap="tapServerDefault">
+          <view class="radio {{mode === 'server' && storedKey === '' ? 'on' : ''}}"></view>
+          <text class="model-label">跟随云函数默认（推荐）</text>
+        </view>
+        <view class="model-row {{mode === 'server' && storedKey === m.key ? 'selected' : ''}}"
+              wx:for="{{serverModels}}" wx:for-item="m" wx:key="key"
+              data-key="{{m.key}}" bindtap="tapServerModel">
+          <view class="radio {{mode === 'server' && storedKey === m.key ? 'on' : ''}}"></view>
+          <text class="model-label">{{m.label}}</text>
+          <text wx:if="{{mode === 'server' && storedKey === m.key}}" class="cur">当前</text>
+        </view>
+        <view class="model-row {{mode === 'server' && storedKey === f.id && storedProvider === f.provider ? 'selected' : ''}}"
+              wx:for="{{serverCustom}}" wx:for-item="f" wx:key="id"
+              data-key="{{f.id}}" data-provider="{{f.provider}}" bindtap="tapServerCustomModel">
+          <view class="radio {{mode === 'server' && storedKey === f.id && storedProvider === f.provider ? 'on' : ''}}"></view>
+          <text class="model-label">自定义：{{f.id}}</text>
+          <text wx:if="{{mode === 'server' && storedKey === f.id && storedProvider === f.provider}}" class="cur">当前</text>
+          <text class="remove" data-id="{{f.id}}" data-provider="{{f.provider}}" data-mode="server" catchtap="tapCustomRemove">×</text>
+        </view>
+      </view>
+      <view class="hint">云函数模式：Key 存服务端环境变量（最安全，全员零配置）；总开关 AI_ENABLED 在云函数 index.js 顶部。</view>
+    </view>
+  </block>
+
+  <!-- 数据问答（chat 流：解读/问答/查错统一收口） -->
+  <view class="section-title">💬 数据问答</view>
+  <view class="card chat-card">
+    <view class="range-seg">
+      <view class="seg-item {{range === 'current' ? 'on' : ''}}" data-range="current" bindtap="onRangeChange">本月</view>
+      <view class="seg-item {{range === 'prev' ? 'on' : ''}}" data-range="prev" bindtap="onRangeChange">上月</view>
+      <view class="seg-item {{range === 'all' ? 'on' : ''}}" data-range="all" bindtap="onRangeChange">全部</view>
+    </view>
+    <scroll-view scroll-y class="chat-scroll" scroll-into-view="{{chatScrollInto}}" scroll-with-animation>
+      <view wx:for="{{messages}}" wx:key="index" id="msg-{{index}}" class="msg-row {{item.role === 'user' ? 'me' : 'ai'}}">
+        <view class="bubble {{item.role === 'user' ? 'me' : 'ai'}}">{{item.text}}</view>
+      </view>
+    </scroll-view>
+    <scroll-view scroll-x class="chips" enhanced="{{true}}" show-scrollbar="{{false}}">
+      <text class="chip" data-preset="__insight__" bindtap="sendChat">📊 总结数据</text>
+      <text class="chip" data-preset="__anomaly__" bindtap="sendChat">⚠️ 查录错</text>
+      <text class="chip" data-preset="__today__" bindtap="sendChat">📋 今天的改动</text>
+      <text class="chip" data-preset="这个范围里谁的工资最高？分别是多少？" bindtap="sendChat">💰 工资最高是谁</text>
+      <text class="chip" data-preset="这个范围里哪些工人没有干活记录？" bindtap="sendChat">🔍 谁没记录</text>
+      <text class="chip" data-preset="帮我看看各公司的应收款情况" bindtap="sendChat">🧾 公司应收</text>
+      <text class="chip" data-preset="这个范围里单价最高的工序是哪个？" bindtap="sendChat">单价最高的工序</text>
+    </scroll-view>
+    <view class="chat-input-row">
+      <input class="key-input" value="{{input}}" placeholder="问我数据的问题（可语音听写）" confirm-type="send" bindinput="onChatInput" bindconfirm="sendChat"/>
+      <view class="send-circle {{chatLoading ? 'disabled' : ''}}" hover-class="hv" bindtap="sendChat">➤</view>
+    </view>
+    <view class="hint">AI 只读所选范围（本月/上月/全部）的汇总数据回答，不会改动任何数据；结论仅供参考。</view>
+  </view>
+
+  <!-- 能力三：一句话记工（默认折叠） -->
+  <view class="section-title tappable" bindtap="toggleWork">🎙️ 一句话记工 {{workOpen ? '▲ 收起' : '▼ 展开'}}</view>
+  <block wx:if="{{workOpen}}">
+  <view class="card">
+    <view class="field-row">
+      <picker range="{{orders}}" range-key="label" value="{{orderIndex}}" bindchange="onOrderChange">
+        <view class="month-pill">📋 {{orderIndex >= 0 && orders.length ? orders[orderIndex].label : '选择生产单'}}</view>
+      </picker>
+    </view>
+    <view class="hint" wx:if="{{orders.length}}">💡 可以一口气说："新建工单，公司某某制衣，款号我等下填，绿色只有小码共120件，红色小/大/中码数量我等下填；某某人打边1块钱一件，绿色全是他做的"——工单和工票会一起拆出来。</view>
+    <view class="field-row" wx:if="{{orders.length}}">
+      <textarea class="ticket-textarea" value="{{ticketText}}" placeholder="说或写一句：开新单、记工都行（点这里可用键盘语音听写）"
+                maxlength="300" bindinput="onTicketInput"/>
+    </view>
+    <view class="field-row" wx:if="{{orders.length}}">
+      <button class="mini-btn ghost full {{parseLoading ? 'disabled' : ''}}" bindtap="parseTickets">{{parseLoading ? 'AI 解析中...' : '🪄 AI 拆解（工单/工票）'}}</button>
+    </view>
+    <!-- 新工单草稿（一句话开工）：AI 预填，缺的在这里/建单页补齐 -->
+    <view wx:if="{{planOrder}}" class="order-draft">
+      <view class="hint">🧾 检测到要开新工单：AI 已预填草稿。缺的款号/数量补齐后，去建单页保存（AI 不直接写工单）。</view>
+      <view class="field-row">
+        <picker range="{{companyOptions}}" range-key="name" value="{{companyPickIndex}}" bindchange="onOrderCompanyPick">
+          <view class="t-field {{companyPickIndex >= 0 ? '' : 'bad'}}">🏢 {{companyPickIndex >= 0 && companyOptions[companyPickIndex] ? companyOptions[companyPickIndex].name : (planOrder.companyName || '选公司')}}</view>
+        </picker>
+        <input class="t-input wide" value="{{styleNumberInput}}" placeholder="款号（可留空）" bindinput="onStyleNoInput"/>
+      </view>
+      <view class="color-block" wx:for="{{planColors}}" wx:for-item="pc" wx:for-index="ci" wx:key="ci">
+        <view class="color-head">
+          <input class="t-input" value="{{pc.color}}" data-ci="{{ci}}" data-field="color" bindinput="onPlanColorInput" placeholder="颜色"/>
+          <input class="t-input" value="{{pc.garment}}" data-ci="{{ci}}" data-field="garment" bindinput="onPlanColorInput" placeholder="品类"/>
+          <text class="remove" data-ci="{{ci}}" catchtap="removePlanColor">×</text>
+        </view>
+        <view class="size-line" wx:for="{{pc.sizes}}" wx:for-item="sz" wx:for-index="si" wx:key="si">
+          <input class="t-input" value="{{sz.size}}" data-ci="{{ci}}" data-si="{{si}}" data-field="size" bindinput="onPlanSizeInput" placeholder="尺码"/>
+          <input class="t-input" type="number" value="{{sz.qty ? sz.qty : ''}}" data-ci="{{ci}}" data-si="{{si}}" data-field="qty" bindinput="onPlanSizeInput" placeholder="数量"/>
+          <text class="remove" data-ci="{{ci}}" data-si="{{si}}" catchtap="removePlanSize">×</text>
+        </view>
+        <text class="add-link" data-ci="{{ci}}" bindtap="addPlanSize">＋ 加尺码</text>
+      </view>
+      <text class="add-link" bindtap="addPlanColor">＋ 加颜色</text>
+      <view class="field-row">
+        <picker range="{{templates}}" range-key="name" value="{{templatePickIndex}}" bindchange="onTemplatePick">
+          <view class="t-field {{templatePickIndex >= 0 ? '' : 'bad'}}">🧵 工序模板：{{templatePickIndex >= 0 && templates[templatePickIndex] ? templates[templatePickIndex].name : '请选择'}}</view>
+        </picker>
+      </view>
+      <view class="field-row">
+        <button class="mini-btn full" bindtap="goCreateOrder">① 预填并去建单页保存</button>
+      </view>
+      <view class="hint">建单页会弹"恢复草稿"→ 点"继续"；款号/缺的数量在那里补齐；保存后回这里选中新单再保存工票。</view>
+    </view>
+    <view wx:if="{{ticketDrafts.length}}" class="ticket-drafts">
+      <view class="hint">确认闸门：以下每条都要人工核对无误才会保存；标红的项需手动修正。</view>
+      <view class="hint warn" wx:if="{{ticketsNeedOrder}}">🧾 这批工票来自一句话开工：先去建单页保存工单，回这里在上方选中新单后再保存工票。</view>
+      <view class="ticket-row" wx:for="{{ticketDrafts}}" wx:key="index">
+        <view class="ticket-row-head">
+          <text class="ticket-no">第 {{index + 1}} 条</text>
+          <text class="remove" data-index="{{index}}" bindtap="removeDraftRow">删除</text>
+        </view>
+        <view class="ticket-fields">
+          <picker range="{{workerNames}}" data-index="{{index}}" data-field="worker" bindchange="onDraftPick">
+            <view class="t-field {{item.workerId ? '' : 'bad'}}">👤 {{item.workerName || '选工人'}}</view>
+          </picker>
+          <picker range="{{ticketProcessOptions}}" data-index="{{index}}" data-field="process" bindchange="onDraftPick">
+            <view class="t-field {{item.processName ? '' : 'bad'}}">🧵 {{item.processName || '选工序'}}</view>
+          </picker>
+          <picker range="{{ticketColorOptions}}" data-index="{{index}}" data-field="color" bindchange="onDraftPick">
+            <view class="t-field">🎨 {{item.color || '不限颜色'}}</view>
+          </picker>
+        </view>
+        <view class="ticket-fields">
+          <input class="t-input" type="number" value="{{item.quantity}}" data-index="{{index}}" data-field="qty" bindinput="onDraftInput" placeholder="数量"/>
+          <input class="t-input" type="digit" value="{{item.unitPrice ? item.unitPrice : ''}}" data-index="{{index}}" data-field="price" bindinput="onDraftInput" placeholder="单价"/>
+          <view class="t-subtotal" wx:if="{{item.quantity > 0 && item.unitPrice > 0}}">= ¥{{item.quantity * item.unitPrice}}</view>
+        </view>
+        <view class="hint" wx:if="{{item.workerMatch === 'none' || item.workerMatch === 'ambiguous'}}">⚠ 工人名未精确匹配，请在下拉里确认</view>
+      </view>
+      <view class="field-row">
+        <button class="mini-btn ghost" bindtap="addDraftRow">＋ 手动加一行</button>
+        <button class="mini-btn {{saving ? 'disabled' : ''}}" bindtap="saveTickets">{{saving ? '保存中...' : '✓ 全部确认，保存工票'}}</button>
+      </view>
+    </view>
+    <view class="hint" wx:if="{{!orders.length && !ordersLoading}}">暂无可选生产单：先在「生产单」tab 建一张生产单，再回来用一句话记工。</view>
+  </view>
+  </block>
+
+  <!-- 获取可用模型：勾选添加弹窗 -->
+  <view wx:if="{{showFetchModal}}" class="modal-mask" bindtap="closeFetchModal">
+    <view class="fetch-modal" catchtap="stopPropagation">
+      <view class="modal-head">
+        <text class="modal-title">添加模型 · {{fetchProviderLabel}}</text>
+        <view class="modal-close" bindtap="closeFetchModal">×</view>
+      </view>
+      <view class="modal-hint">勾选要添加的模型（可多选），点"添加"后出现在上方列表</view>
+      <scroll-view scroll-y class="fetch-list">
+        <view class="fetch-item" wx:for="{{fetchList}}" wx:key="id" data-index="{{index}}" bindtap="toggleFetchItem">
+          <view class="checkbox {{item.checked ? 'on' : ''}}"></view>
+          <text class="fetch-id">{{item.id}}</text>
+        </view>
+      </scroll-view>
+      <view class="fetch-actions">
+        <button class="mini-btn ghost" bindtap="closeFetchModal">取消</button>
+        <button class="mini-btn" bindtap="confirmAddModels">添加（{{checkedCount}}）</button>
+      </view>
+    </view>
+  </view>
+
+  <!-- 自定义供应商：新建/编辑弹窗 -->
+  <view wx:if="{{showProviderModal}}" class="modal-mask" bindtap="closeProviderModal">
+    <view class="fetch-modal" catchtap="stopPropagation">
+      <view class="modal-head">
+        <text class="modal-title">{{providerForm.id ? '修改' : '添加'}}自定义供应商</text>
+        <view class="modal-close" bindtap="closeProviderModal">×</view>
+      </view>
+      <view class="modal-hint">标准 OpenAI 兼容格式：Base URL 填到 /v1 这级（不含 /chat/completions），Key 只存本机</view>
+      <view class="field-row"><input class="key-input" value="{{providerForm.name}}" placeholder="名称（如 Kimi / 火山方舟）" data-field="name" bindinput="onProviderInput"/></view>
+      <view class="field-row"><input class="key-input" value="{{providerForm.baseUrl}}" placeholder="Base URL（https:// 开头）" data-field="baseUrl" bindinput="onProviderInput"/></view>
+      <view class="field-row"><input class="key-input" password value="{{providerForm.apiKey}}" placeholder="API Key" data-field="apiKey" bindinput="onProviderInput"/></view>
+      <view class="fetch-actions">
+        <button class="mini-btn ghost" bindtap="closeProviderModal">取消</button>
+        <button class="mini-btn" bindtap="saveProvider">保存</button>
+      </view>
+    </view>
+  </view>
+</view>

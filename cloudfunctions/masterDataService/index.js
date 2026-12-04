@@ -25,7 +25,10 @@ exports.main = async (event) => {
   if (action === 'deleteCompany') {
     const refs = await db.collection('production_orders').where({ companyId: id }).count();
     if (refs.total > 0) return { success: false, message: '该公司下还有关联数据，无法删除' };
-    await db.collection('companies').doc(id).remove();
+    const delRes = await db.collection('companies').doc(id).remove();
+    if (delRes && delRes.stats && delRes.stats.removed === 0) {
+      throw new Error('删除公司失败：数据库未删除任何记录（可能记录不存在或权限不足）');
+    }
     return { success: true };
   }
 
@@ -33,7 +36,20 @@ exports.main = async (event) => {
   if (action === 'deleteWorker') {
     const refs = await db.collection('work_details').where({ workerId: id, isRevoked: false }).count();
     if (refs.total > 0) return { success: false, message: '该工人还有关联的工票记录，无法删除' };
-    await db.collection('workers').doc(id).remove();
+    // 计时记录不写 work_details，必须单独检查；否则只做计时的工人被删后，
+    // 其计时工资会因聚合时按 workerMap 跳过已删工人而从报表中静默消失
+    const timeRefs = await db.collection('time_records').where({ workerId: id }).count();
+    if (timeRefs.total > 0) return { success: false, message: '该工人还有关联的计时记录，无法删除' };
+    // 补贴/扣款独立存于 worker_allowances，必须单独检查；否则只领补贴的工人被删后，
+    // 其补贴会因月报聚合按 workerMap 跳过已删工人而静默少钱。
+    // 注意：补贴记录创建/删除均不写 isRevoked（物理删除），条件里不能带 isRevoked:false——
+    // 字段缺失时等值匹配不到任何文档，检查会永远返回 0 而失效
+    const allowanceRefs = await db.collection('worker_allowances').where({ workerId: id }).count();
+    if (allowanceRefs.total > 0) return { success: false, message: '该工人还有关联的补贴/扣款记录，无法删除' };
+    const delRes = await db.collection('workers').doc(id).remove();
+    if (delRes && delRes.stats && delRes.stats.removed === 0) {
+      throw new Error('删除工人失败：数据库未删除任何记录（可能记录不存在或权限不足）');
+    }
     return { success: true };
   }
 
@@ -41,7 +57,10 @@ exports.main = async (event) => {
   if (action === 'deleteTemplate') {
     const refs = await db.collection('production_orders').where({ templateId: id }).count();
     if (refs.total > 0) return { success: false, message: '该模板已被使用，无法删除' };
-    await db.collection('template_library').doc(id).remove();
+    const delRes = await db.collection('template_library').doc(id).remove();
+    if (delRes && delRes.stats && delRes.stats.removed === 0) {
+      throw new Error('删除模板失败：数据库未删除任何记录（可能记录不存在或权限不足）');
+    }
     return { success: true };
   }
 

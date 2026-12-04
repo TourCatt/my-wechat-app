@@ -2,7 +2,7 @@
 <block wx:if="{{contentReady}}">
 
   <!-- 顶部标题与搜索入口 -->
-  <view class="head"><view><view class="title">基础资料</view><view class="muted">先创建公司、工人和工序模板</view></view><view class="head-right"><text class="head-icon">⚙</text><view class="search-icon press-scale" bindtap="toggleSearch">{{searchOpen ? '✕' : '🔍'}}</view></view></view>
+  <view class="head"><view><view class="title">基础资料</view><view class="muted">先创建公司、工人和工序模板</view></view><view class="head-right"><text class="head-icon press-scale" bindtap="openSettings">⚙</text><view class="search-icon press-scale" bindtap="toggleSearch">{{searchOpen ? '✕' : '🔍'}}</view></view></view>
 
   <!-- 搜索面板（点击图标展开 / 收起；公司/工人/模板按名称搜索，日期按入职/创建时间） -->
   <view class="search-panel {{searchOpen ? 'expanded' : ''}}">
@@ -26,9 +26,9 @@
   <!-- 子导航 Tabs：底部指示条宽度跟随文字自适应，平滑滑动（点击 / 左右滑动双向同步） -->
   <view class="tabs">
     <view class="tab-indicator {{indicatorReady ? 'ready' : ''}}" style="transform: translateX({{indicatorLeft}}px); width: {{indicatorWidth}}px;"></view>
-    <view class="tab {{currentTab===0?'active':''}}" data-tab="0" bindtap="switchTab"><text class="tab-text">公司</text><label>{{filteredCompanies.length}} 家</label></view>
-    <view class="tab {{currentTab===1?'active':''}}" data-tab="1" bindtap="switchTab"><text class="tab-text">工人</text><label>{{filteredWorkers.length}} 人</label></view>
-    <view class="tab {{currentTab===2?'active':''}}" data-tab="2" bindtap="switchTab"><text class="tab-text">模板</text><label>{{filteredTemplates.length}} 个</label></view>
+    <view class="tab {{currentTab===0?'active':''}}" data-tab="0" bindtap="switchTab"><text class="tab-text">公司</text><label class="tab-count">{{filteredCompanies.length}} 家</label></view>
+    <view class="tab {{currentTab===1?'active':''}}" data-tab="1" bindtap="switchTab"><text class="tab-text">工人</text><label class="tab-count">{{filteredWorkers.length}} 人</label></view>
+    <view class="tab {{currentTab===2?'active':''}}" data-tab="2" bindtap="switchTab"><text class="tab-text">模板</text><label class="tab-count">{{filteredTemplates.length}} 个</label></view>
   </view>
 
   <view class="toolbar"><view class="section-title">{{currentTab===0?'合作公司':currentTab===1?'工人档案':'工序模板'}}</view><button class="primary-btn add" bindtap="openCreate">＋ 新建</button></view>
@@ -48,7 +48,7 @@
         <view class="card item card-item hoverable" hover-class="item-hover" hover-stay-time="120" wx:for="{{filteredCompanies}}" wx:key="_id">
           <view class="item-icon company-icon">企</view>
           <view class="item-main"><view class="item-title">{{item.name}}</view><view class="item-sub">联系人：{{item.contact || '未填写'}} · {{item.phone || '未填写'}}</view></view>
-          <button class="edit-btn" data-id="{{item._id}}" catchtap="openEdit">编辑</button>
+          <view class="edit-btn" data-id="{{item._id}}" catchtap="openEdit" hover-class="edit-btn-hover" hover-stay-time="120">编辑</view>
           <view class="del-btn" data-id="{{item._id}}" catchtap="deleteItem">🗑️</view>
         </view>
 
@@ -72,9 +72,9 @@
         bindrefresherrefresh="onPullRefresh"
       >
         <view class="card item card-item hoverable" hover-class="item-hover" hover-stay-time="120" wx:for="{{filteredWorkers}}" wx:key="_id">
-          <view class="item-icon worker-icon">{{item.name}}</view>
+          <view class="item-icon worker-icon">{{item.nameChar}}</view>
           <view class="item-main"><view class="item-title">{{item.name}}</view><view class="item-sub">入职 {{item.hireDateText || '未填写'}}</view></view>
-          <button class="edit-btn" data-id="{{item._id}}" catchtap="openEdit">编辑</button>
+          <view class="edit-btn" data-id="{{item._id}}" catchtap="openEdit" hover-class="edit-btn-hover" hover-stay-time="120">编辑</view>
           <view class="del-btn" data-id="{{item._id}}" catchtap="deleteItem">🗑️</view>
         </view>
 
@@ -97,11 +97,17 @@
         refresher-triggered="{{refreshing}}"
         bindrefresherrefresh="onPullRefresh"
       >
-        <view class="card item template-item card-item hoverable" hover-class="item-hover" hover-stay-time="120" wx:for="{{filteredTemplates}}" wx:key="_id">
-          <view class="item-icon template-icon">序</view>
-          <view class="item-main"><view class="item-title">{{item.templateName}}</view><view class="process-tags"><text wx:for="{{item.processes}}" wx:key="*this" wx:for-item="proc" wx:for-index="procIndex">{{proc}}</text></view></view>
-          <button class="edit-btn" data-id="{{item._id}}" catchtap="openEdit">编辑</button>
-          <view class="del-btn" data-id="{{item._id}}" catchtap="deleteItem">🗑️</view>
+        <view class="card template-card" wx:for="{{filteredTemplates}}" wx:key="_id">
+          <view class="template-card-head">
+            <view class="template-name">{{item.templateName}}</view>
+            <view class="template-card-actions">
+              <view class="edit-btn" data-id="{{item._id}}" catchtap="openEdit" hover-class="edit-btn-hover" hover-stay-time="120">编辑</view>
+              <view class="del-btn" data-id="{{item._id}}" catchtap="deleteItem">🗑️</view>
+            </view>
+          </view>
+          <view class="process-tags">
+            <text class="process-tag" wx:for="{{item._displayProcesses}}" wx:key="_k" wx:for-item="proc" wx:for-index="procIndex">{{proc._displayName}}<text wx:if="{{proc._isTime}}" class="time-badge">计时</text></text>
+          </view>
         </view>
 
         <view wx:if="{{!filteredTemplates.length}}" class="empty-state">
@@ -120,8 +126,39 @@
       <view class="modal-head"><text>{{editorTitle}}</text><view class="close" bindtap="closeEditor">×</view></view>
       <view wx:if="{{currentTab===0}}"><view class="field"><text class="label">公司名称 *</text><input class="input" placeholder="请输入公司名称" data-key="name" value="{{form.name}}" cursor-spacing="24" bindinput="inputForm"/></view><view class="field"><text class="label">联系人</text><input class="input" placeholder="请输入联系人" data-key="contact" value="{{form.contact}}" cursor-spacing="24" bindinput="inputForm"/></view><view class="field"><text class="label">联系电话</text><input class="input" type="number" placeholder="请输入手机号" data-key="phone" value="{{form.phone}}" cursor-spacing="24" bindinput="inputForm"/></view></view>
       <view wx:elif="{{currentTab===1}}"><view class="field"><text class="label">工人姓名 *</text><input class="input" placeholder="请输入姓名" data-key="name" value="{{form.name}}" cursor-spacing="24" bindinput="inputForm"/></view><view class="field"><text class="label">入职日期</text><picker mode="date" value="{{form.hireDate}}" end="{{today}}" bindchange="pickHireDate"><view class="input">{{form.hireDate || '请选择入职日期'}}</view></picker></view><view class="hint">工人可在每张生产单的每道工序中自由分配；同一个人可以做多道工序。</view></view>
-      <view wx:elif="{{currentTab===2}}"><view class="field"><text class="label">模板名称 *</text><input class="input" placeholder="例如：T恤基础工序" data-key="templateName" value="{{form.templateName}}" cursor-spacing="24" bindinput="inputForm"/></view><view class="field"><text class="label">工序 *</text><view class="process-add"><input class="input" placeholder="例如：平车" data-key="processDraft" value="{{form.processDraft}}" cursor-spacing="24" bindinput="inputForm"/><button class="add-process-btn" bindtap="addProcess">添加</button></view><view class="process-edit-tags"><view class="edit-tag" wx:for="{{form.processes}}" wx:key="*this"><text>{{item}}</text><view class="remove" data-index="{{index}}" bindtap="removeProcess">×</view></view></view><view wx:if="{{!form.processes.length}}" class="hint">输入工序名称后，点击“添加”。至少需要添加一道工序。</view></view></view>
+      <view wx:elif="{{currentTab===2}}"><view class="field"><text class="label">模板名称 *</text><input class="input" placeholder="例如：T恤基础工序" data-key="templateName" value="{{form.templateName}}" cursor-spacing="24" bindinput="inputForm"/></view><view class="field"><text class="label">工序 *</text><view class="process-add"><input class="input" placeholder="例如：平车" data-key="processDraft" value="{{form.processDraft}}" cursor-spacing="24" bindinput="inputForm"/><button class="add-process-btn" bindtap="addProcess">添加</button></view><view class="process-edit-tags"><view class="edit-tag-block" wx:for="{{form.processes}}" wx:key="_k" wx:for-item="proc"><view class="edit-tag-row"><view class="edit-tag-name">{{proc.name}}</view><view class="remove" data-index="{{index}}" bindtap="removeProcess">×</view></view><view class="edit-tag-type-row"><view class="type-switch {{proc.type === 'piece' ? 'active' : ''}}" data-index="{{index}}" bindtap="switchProcessType">计件</view><view class="type-switch {{proc.type === 'time' ? 'active' : ''}}" data-index="{{index}}" bindtap="switchProcessType">计时</view></view></view></view><view wx:if="{{!form.processes.length}}" class="hint">输入工序名称后，点击"添加"。至少需要添加一道工序。</view></view></view>
       <button class="primary-btn modal-save" bindtap="save">{{editingId ? '保存修改' : '创建'}}</button>
+    </view>
+  </view>
+
+  <!-- 设置菜单弹窗（⚙ 入口）：撤销记录等管理功能 -->
+  <view wx:if="{{showSettings}}" class="modal-mask {{settingsClosing ? 'anim-mask-out' : 'anim-mask-in'}}" bindtap="closeSettings">
+    <view class="modal settings-modal {{settingsClosing ? 'anim-modal-out' : 'anim-modal-in'}}" catchtap="stopPropagation">
+      <view class="modal-head"><text>设置</text><view class="close" bindtap="closeSettings">×</view></view>
+      <view class="settings-item press-scale" bindtap="openRevokeLogs">
+        <text class="settings-item-icon">↩️</text>
+        <view class="settings-item-main">
+          <view class="settings-item-title">撤销记录</view>
+          <view class="settings-item-desc">查看最近 20 条删除记录，可恢复误删数据</view>
+        </view>
+        <text class="settings-item-arrow">›</text>
+      </view>
+      <view class="settings-item press-scale" bindtap="openPrintGuide">
+        <text class="settings-item-icon">🖨️</text>
+        <view class="settings-item-main">
+          <view class="settings-item-title">打印教程</view>
+          <view class="settings-item-desc">手机打印工资单的步骤，解决铺不满、散页问题</view>
+        </view>
+        <text class="settings-item-arrow">›</text>
+      </view>
+      <view class="settings-item press-scale" bindtap="openAiHub">
+        <text class="settings-item-icon">🤖</text>
+        <view class="settings-item-main">
+          <view class="settings-item-title">AI 助手</view>
+          <view class="settings-item-desc">模型配置、连通测试与 AI 能力入口</view>
+        </view>
+        <text class="settings-item-arrow">›</text>
+      </view>
     </view>
   </view>
 </block>

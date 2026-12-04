@@ -1,5 +1,5 @@
 // 构建标记：每次改代码更新，页面"配对日志"区可见，用于确认手机上跑的是不是最新构建
-const BUILD_TAG = 'B0823-18';
+const BUILD_TAG = 'B1024-01';
 
 // 尺寸规格表关键词：行内出现这些词时整行跳过尺码配对（规格表也有 S M L X 列+数值，极易误配）
 const SPEC_TABLE_WORDS = ['尺寸表', '测量', '胸围', '夹下', '腰围', '袖长', '袖口', '袖肥', '衣长', '领宽', '肩宽', '裤长', '臀围', '腿围', '下摆', '前长', '后长', '领高', '脚口'];
@@ -12,6 +12,10 @@ function lineHasWord(line, words) {
 
 // OCR 结果智能校验模块（纯函数，规则与设计说明见 utils/validate.js 头部注释）
 const validate = require('../../utils/validate.js');
+// 图片方向矫正（横屏拍照识别不了的根因修复）+ 识别超时 + 远程止血开关
+const { normalizeOcrImage, refreshRotateConfig, withTimeout } = require('../../utils/image-process.js');
+// AI 解析（aiService 云函数）：开关拉取 + OCR 压缩上送 + 草稿→colorGroups 映射；AI 不可用时全部回退下方规则引擎
+const ocrAi = require('../../utils/ocr-ai.js');
 
 Page({
   data: {
@@ -21,6 +25,10 @@ Page({
     fileID: '',
     imageUrl: '',
     localPath: '',
+    rawPath: '',          // 方向矫正前的原图（仅矫正过时有值）：识别为空时自动回退原图重试用
+    normalizeInfo: null,  // {rotated,width,height} 矫正图信息；rotated=true 时 dims 优先于 getImageInfo
+    rawFallbackUsed: false,
+    ocrError: '',         // 识别失败信息（页面内错误卡片展示，不再只弹窗卡死）
     blocks: [],
     // 多颜色分尺码：每组独立的 entries/pendingSizes/looseNumbers；cur 为当前激活组（wxml 直接绑定）
     colorGroups: [],
@@ -29,6 +37,7 @@ Page({
     hasColors: false,   // 存在命名颜色组时显示颜色标签栏
     anySizes: false,    // 所有组都空时才显示"未识别到尺码"提示
     validation: null,   // OCR 结果智能校验（绿✅/红⚠️状态卡片数据）
+    aiDraft: null,      // AI 解析草稿（确认提取时作为手动标签缺失字段的兜底；走规则引擎时为 null）
     showColorModal: false,
     newColorName: '',
     showAssign: false,
@@ -43,7 +52,23 @@ Page({
   onLoad(options) {
     const fileID = decodeURIComponent(options.fileID || '');
     const localPath = decodeURIComponent(options.localPath || '');
-    this.setData({ fileID, localPath });
+    const rawPath = decodeURIComponent(options.rawPath || '');
+    const rotated = options.rotated === '1';
+    const qw = Number(options.w) || 0;
+    const qh = Number(options.h) || 0;
+    const rw = Number(options.rawW) || 0;
+    const rh = Number(options.rawH) || 0;
+    this.setData({
+      fileID,
+      localPath,
+      rawPath,
+      // 矫正过：记录矫正图尺寸（重编码后 EXIF 已抹掉，该尺寸即 OCR 坐标系的基准）
+      normalizeInfo: rotated && qw > 0 && qh > 0
+        ? { rotated: true, width: qw, height: qh, rawWidth: rw, rawHeight: rh }
+        : null
+    });
+    refreshRotateConfig(); // 供"重新拍照"路径读取止血开关（拍摄入口 order-edit 也预取过）
+    ocrAi.refreshAiConfig(); // 拉取 AI 解析开关与可用模型（静默失败 = 保持关闭，走规则引擎）
 
     if (localPath) {
       this.setData({ imageUrl: localPath });
@@ -88,52 +113,137 @@ Page({
   },
 
   async runOcr() {
+    this.setData({ ocrError: '' });
+    wx.showLoading({ title: 'AI 识别中...', mask: true });
     try {
-      wx.showLoading({ title: 'AI 识别中...' });
+      await this.ocrWithFallback();
+    } catch (e) {
+      console.error('OCR 异常:', JSON.stringify(e));
+      // 失败改为页面内错误卡片 + 「重新识别」按钮：不再只弹窗卡死，且不清空上次已识别的数据
+      this.setData({ ocrError: this.friendlyOcrError(e) });
+    } finally {
+      wx.hideLoading();
+    }
+  },
 
-      let fileID = this.data.fileID;
-      if (!fileID && this.data.localPath) {
-        const upload = await wx.cloud.uploadFile({
-          cloudPath: `orders/${Date.now()}-ocr.jpg`,
-          filePath: this.data.localPath
-        });
-        fileID = upload.fileID;
-        this.setData({ fileID });
-      }
-      if (!fileID) throw new Error('无法获取图片 fileID');
+  // 识别一次；若"方向矫正后的图"识别为空、手里还有原图，自动回退原图再试一次（自愈兜底：
+  // 个别机型 canvas 行为异常导致矫正不对时，结果也不会比旧版差）
+  async ocrWithFallback() {
+    let fileID = this.data.fileID;
+    if (!fileID && this.data.localPath) {
+      const upload = await wx.cloud.uploadFile({
+        cloudPath: `orders/${Date.now()}-${Math.floor(Math.random() * 100000)}-ocr.jpg`,
+        filePath: this.data.localPath
+      });
+      fileID = upload.fileID;
+      this.setData({ fileID });
+    }
+    if (!fileID) throw new Error('无法获取图片 fileID');
 
-      const res = await wx.cloud.callFunction({ name: 'ocrRecognize', data: { fileID } });
-
+    try {
+      const res = await this.callOcr(fileID);
       const result = res.result || {};
       if (!result.success) throw new Error(result.error || '识别失败');
-
-      const data = result.data || {};
-
-      let imageWidth = data.img_size && (data.img_size.w || data.img_size.W);
-      let imageHeight = data.img_size && (data.img_size.h || data.img_size.H);
-      if (!imageWidth || !imageHeight) {
-        try {
-          const info = await wx.getImageInfo({ src: this.data.localPath || this.data.imageUrl });
-          imageWidth = info.width;
-          imageHeight = info.height;
-        } catch (e) {}
+      await this.applyOcrData(result.data || {}, this.data.normalizeInfo);
+    } catch (e) {
+      const n = this.data.normalizeInfo;
+      const canFallback = n && n.rotated && this.data.rawPath && !this.data.rawFallbackUsed && this.isEmptyTextError(e);
+      if (!canFallback) throw e;
+      // 原图超过 OCR 约1MB的接口上限时，回退识别必然失败还会白白上传大文件占云存储——直接放弃回退
+      const rawSize = await this.fsFileSize(this.data.rawPath);
+      if (rawSize > 1024 * 1024) {
+        console.warn('原图' + Math.round(rawSize / 1024) + 'KB 超过1MB，跳过回退（避免上传大文件且OCR必拒）');
+        throw e;
       }
-      if (!imageWidth || !imageHeight) { imageWidth = 1; imageHeight = 1; }
-
-      let blocks = normalizeBlocks(data, imageWidth, imageHeight);
-      if (!blocks.length) throw new Error('未识别到文字，请拍清晰一点');
-      blocks = this.sortReadingOrder(blocks);
-      // 先去掉"5/50"这类同位重影块，配对与数字池共用这一份干净块
-      const dedup = dedupSplitNumberBlocks(blocks);
-      blocks = dedup.blocks;
-      // 尺码自动识别：先自动配对，配不上的进"待配对尺码标签"供人工关联（按颜色分组）
-      const detected = detectSizes(blocks);
-      detected.taggedIds.forEach(id => {
-        const b = blocks.find(x => x.id === id);
-        if (b) { b.tag = 'size'; b.tagLabel = '尺码'; }
+      console.warn('矫正图识别为空，回退原图重试:', e);
+      const upload2 = await wx.cloud.uploadFile({
+        cloudPath: `orders/${Date.now()}-${Math.floor(Math.random() * 100000)}-ocr-raw.jpg`,
+        filePath: this.data.rawPath
       });
+      const res2 = await this.callOcr(upload2.fileID);
+      const result2 = res2.result || {};
+      if (!result2.success) throw new Error(result2.error || '识别失败（原图重试）');
+      // 回退后 OCR 坐标系是"原始像素"——优先用 JPEG 头解析出的原图尺寸，防止百分比坐标算歪
+      const n2 = this.data.normalizeInfo;
+      const rawDims = n2 && n2.rawWidth > 0 && n2.rawHeight > 0
+        ? { width: n2.rawWidth, height: n2.rawHeight } : null;
+      await this.applyOcrData(result2.data || {}, rawDims, '方向矫正后识别为空，已自动回退原图重试');
+    }
+  },
 
-      const groups = (detected.groups && detected.groups.length ? detected.groups : [])
+  async callOcr(fileID) {
+    // 45 秒超时：云函数正常 3-8 秒，超时基本=异常，宁可报错让用户重试也不无限转圈
+    return withTimeout(
+      wx.cloud.callFunction({ name: 'ocrRecognize', data: { fileID } }),
+      45000,
+      '识别'
+    );
+  },
+
+  isEmptyTextError(e) {
+    return /未识别到文字/.test(String((e && (e.message || e.errMsg)) || e));
+  },
+
+  // 本地文件大小（字节）；拿不到返回 0（此时按"可回退"处理，由 OCR 端兜底报错）
+  fsFileSize(filePath) {
+    return new Promise(resolve => {
+      try {
+        wx.getFileSystemManager().getFileInfo({
+          filePath,
+          success: r => resolve(r && r.size || 0),
+          fail: () => resolve(0)
+        });
+      } catch (e) { resolve(0); }
+    });
+  },
+
+  friendlyOcrError(e) {
+    const msg = String((e && (e.message || e.errMsg)) || e || '识别失败');
+    return msg.length > 220 ? msg.slice(0, 220) + '…' : msg;
+  },
+
+  retryOcr() { this.runOcr(); },
+
+  // 解析 OCR 返回并渲染（正常识别 / 回退原图重试共用）
+  // dimsPrefer：矫正图尺寸 {rotated,width,height}——矫正图是重编码文件，其尺寸即 OCR 坐标系基准
+  async applyOcrData(data, dimsPrefer, extraLog) {
+    let imageWidth = data.img_size && (data.img_size.w || data.img_size.W);
+    let imageHeight = data.img_size && (data.img_size.h || data.img_size.H);
+    if ((!imageWidth || !imageHeight) && dimsPrefer && dimsPrefer.width && dimsPrefer.height) {
+      imageWidth = dimsPrefer.width;
+      imageHeight = dimsPrefer.height;
+    }
+    if (!imageWidth || !imageHeight) {
+      try {
+        const info = await wx.getImageInfo({ src: this.data.localPath || this.data.imageUrl });
+        imageWidth = info.width;
+        imageHeight = info.height;
+      } catch (e) {}
+    }
+    if (!imageWidth || !imageHeight) { imageWidth = 1; imageHeight = 1; }
+
+    let blocks = normalizeBlocks(data, imageWidth, imageHeight);
+    if (!blocks.length) throw new Error('未识别到文字。请让单据占满画面、光线充足、对焦清晰后重拍');
+    blocks = this.sortReadingOrder(blocks);
+    // 先去掉"5/50"这类同位重影块，配对与数字池共用这一份干净块
+    const dedup = dedupSplitNumberBlocks(blocks);
+    blocks = dedup.blocks;
+    // 尺码自动识别：先自动配对，配不上的进"待配对尺码标签"供人工关联（按颜色分组）
+    // 规则引擎始终先算一遍：taggedIds 供图片叠加标记，结果同时是 AI 不可用时的回退兜底
+    const detected = detectSizes(blocks);
+    detected.taggedIds.forEach(id => {
+      const b = blocks.find(x => x.id === id);
+      if (b) { b.tag = 'size'; b.tagLabel = '尺码'; }
+    });
+
+    // AI 解析优先：aiService 出结构化草稿；任何失败（开关关/超时/输出不合法）都返回 null 走规则引擎，
+    // 行为与旧版完全一致（AI 是增强项，绝不拖垮原识别流程）
+    const aiUsed = await this.tryAiDraft(data, imageWidth, imageHeight);
+    const aiGroups = aiUsed ? ocrAi.aiDraftToColorGroups(aiUsed.draft) : null;
+
+    let groups = aiGroups;
+    if (!groups) {
+      groups = (detected.groups && detected.groups.length ? detected.groups : [])
         .map((g, i) => ({
           key: 'c' + i,
           name: g.name || '',
@@ -142,35 +252,88 @@ Page({
           pendingSizes: g.pendingSizes || [],
           looseNumbers: g.looseNumbers || []
         }));
-      if (!groups.length) groups.push({ key: 'c0', name: '', entries: [], total: 0, pendingSizes: [], looseNumbers: [] });
-      const active = Math.min(this.data.activeColor, groups.length - 1);
-      const pairedCount = groups.reduce((s, g) => s + g.entries.length, 0);
-      const pendingCount = groups.reduce((s, g) => s + g.pendingSizes.length, 0);
+    }
+    if (!groups.length) groups.push({ key: 'c0', name: '', entries: [], total: 0, pendingSizes: [], looseNumbers: [] });
+    const active = Math.min(this.data.activeColor, groups.length - 1);
+    const pairedCount = groups.reduce((s, g) => s + g.entries.length, 0);
+    const pendingCount = groups.reduce((s, g) => s + g.pendingSizes.length, 0);
 
-      // 识别结果 + 校验合并为一次推送（原为两次 setData）
-      const patch = {
-        blocks,
-        colorGroups: groups,
-        activeColor: active,
-        cur: groups[active],
-        hasColors: groups.some(g => g.name),
-        anySizes: pairedCount > 0 || groups.some(g => g.pendingSizes.length || g.looseNumbers.length),
-        debugText: (dedup.notes.length ? dedup.notes.join('\n') + '\n' : '') + buildDebugText(blocks, detected)
-      };
-      patch.tagCount = { company: 0, style: 0, quantity: 0, price: 0, size: 0, number: 0 };
-      blocks.forEach(block => { if (patch.tagCount[block.tag] !== undefined) patch.tagCount[block.tag]++; });
-      patch.validation = validate.validateOcrResult({ ...this.data, ...patch });
-      this.setData(patch);
-      if (pairedCount) {
-        wx.showToast({ title: `自动配对 ${pairedCount} 个尺码`, icon: 'none' });
-      } else if (pendingCount) {
-        wx.showToast({ title: `${pendingCount} 个尺码未配上数量，请点击标签关联`, icon: 'none' });
+    // 日志前缀：用户截图"配对日志"即可远程判断矫正/回退机制是否生效
+    const logPrefix = extraLog || (dimsPrefer && dimsPrefer.rotated ? '已自动矫正拍摄方向' : '');
+
+    // 识别结果 + 校验合并为一次推送（原为两次 setData）
+    // AI 路径在配对日志首行标注模型与 prompt 版本，远程截图即可判断走了哪条解析链
+    const patch = {
+      blocks,
+      colorGroups: groups,
+      activeColor: active,
+      cur: groups[active],
+      hasColors: groups.some(g => g.name),
+      anySizes: pairedCount > 0 || groups.some(g => g.pendingSizes.length || g.looseNumbers.length),
+      debugText: (aiUsed ? '[AI 解析 v' + aiUsed.meta.promptVersion + ' · ' + aiUsed.meta.model + ']\n'
+        : (this._aiTried ? '[AI 已尝试但失败/超时，本次自动回退规则引擎]\n' : '')) +
+        (logPrefix ? logPrefix + '\n' : '') +
+        (dedup.notes.length ? dedup.notes.join('\n') + '\n' : '') + buildDebugText(blocks, detected),
+      aiDraft: aiUsed ? aiUsed.draft : null
+    };
+    patch.tagCount = { company: 0, style: 0, quantity: 0, price: 0, size: 0, number: 0 };
+    blocks.forEach(block => { if (patch.tagCount[block.tag] !== undefined) patch.tagCount[block.tag]++; });
+    patch.validation = validate.validateOcrResult({ ...this.data, ...patch });
+    this.setData(patch);
+    if (pairedCount) {
+      wx.showToast({ title: `自动配对 ${pairedCount} 个尺码`, icon: 'none' });
+    } else if (pendingCount) {
+      wx.showToast({ title: `${pendingCount} 个尺码未配上数量，请点击标签关联`, icon: 'none' });
+    }
+  },
+
+  // AI 解析尝试：返回 { draft, meta } 或 null。任何失败都返回 null（回退规则引擎），绝不向上抛错。
+  // 两条路径：本机 Key 直连（wx.request 直连服务商，无需云函数）/ 云函数代理（aiService，推荐）
+  async tryAiDraft(data, imageWidth, imageHeight) {
+    const rt = ocrAi.getAiRuntime();
+    this._aiTried = !!rt; // 供配对日志区分"未启用 AI"与"AI 尝试过但失败回退"
+    if (!rt) return null;
+    wx.showLoading({ title: 'AI 解析中...', mask: true });
+    try {
+      if (rt.direct) {
+        let imageUrl = '';
+        if (rt.vision) {
+          const tmp = await wx.cloud.getTempFileURL({ fileList: [this.data.fileID] });
+          imageUrl = tmp && tmp.fileList && tmp.fileList[0] && tmp.fileList[0].tempFileURL;
+          if (!imageUrl) throw new Error('拿不到图片临时链接');
+        }
+        return await ocrAi.directExtract({
+          apiKey: rt.apiKey,
+          modelKey: rt.modelKey,
+          provider: rt.modelProvider || '',
+          vision: rt.vision,
+          data: data,
+          dims: { w: imageWidth, h: imageHeight },
+          imageUrl: imageUrl
+        });
       }
+      const req = { action: 'extract', modelKey: rt.modelKey, provider: rt.modelProvider || '', vision: rt.vision, fileID: this.data.fileID || '' };
+      if (rt.vision) {
+        // 视觉模型：直接看图（临时链接）。文本模型：传压缩后的 OCR 块，省流量
+        const tmp = await wx.cloud.getTempFileURL({ fileList: [this.data.fileID] });
+        const url = tmp && tmp.fileList && tmp.fileList[0] && tmp.fileList[0].tempFileURL;
+        if (!url) throw new Error('拿不到图片临时链接');
+        req.imageUrl = url;
+      } else {
+        req.ocr = ocrAi.slimOcrPayload(data, { w: imageWidth, h: imageHeight });
+      }
+      const res = await withTimeout(
+        wx.cloud.callFunction({ name: 'aiService', data: req }),
+        45000,
+        'AI 解析'
+      );
+      const result = (res && res.result) || {};
+      if (!result.success) throw new Error(result.error || 'AI 解析失败');
+      if (!result.data || !result.data.draft) throw new Error('AI 未返回草稿');
+      return result.data;
     } catch (e) {
-      console.error('OCR 异常:', JSON.stringify(e));
-      this.showError('图片识别失败', e);
-    } finally {
-      wx.hideLoading();
+      console.warn('[ocr-extract] AI 解析不可用，回退规则引擎:', String((e && (e.errMsg || e.message)) || e).slice(0, 200));
+      return null;
     }
   },
 
@@ -387,12 +550,26 @@ Page({
   },
 
   async retake() {
+    let isLoading = false;
     try {
+      // compressed 选图（免费版云存储只存矫正后的小图，原图不上传）；
+      // 方向/尺寸矫正统一在 normalizeOcrImage 内完成（逐层降级，绝不抛错中断）
       const r = await wx.chooseImage({ count: 1, sizeType: ['compressed'], sourceType: ['camera', 'album'] });
-      const localPath = r.tempFilePaths[0];
+      const rawPath = r.tempFilePaths[0];
+      wx.showLoading({ title: '处理图片中', mask: true }); isLoading = true;
+      const norm = await normalizeOcrImage(rawPath);
+      const localPath = norm.filePath;
       this.setData({
         localPath,
         imageUrl: localPath,
+        // 矫正过才带原图（识别为空时回退重试用）；重置回退与错误状态
+        rawPath: norm.rotated ? rawPath : '',
+        normalizeInfo: norm.rotated
+          ? { rotated: true, width: norm.width, height: norm.height, rawWidth: norm.rawWidth || 0, rawHeight: norm.rawHeight || 0 }
+          : null,
+        rawFallbackUsed: false,
+        ocrError: '',
+        fileID: '',
         blocks: [],
         colorGroups: [],
         activeColor: 0,
@@ -407,12 +584,13 @@ Page({
         showTagMenu: false,
         tagMenuBlockId: '',
         debugText: '',
+        validation: null,
         tagCount: { company: 0, style: 0, quantity: 0, price: 0, size: 0, number: 0 }
       });
 
       try {
         const upload = await wx.cloud.uploadFile({
-          cloudPath: `orders/${Date.now()}-ocr.jpg`,
+          cloudPath: `orders/${Date.now()}-${Math.floor(Math.random() * 100000)}-ocr.jpg`,
           filePath: localPath
         });
         this.setData({ fileID: upload.fileID });
@@ -421,8 +599,11 @@ Page({
         this.setData({ fileID: '' });
       }
 
+      isLoading = false;
+      wx.hideLoading();
       await this.runOcr();
     } catch (e) {
+      if (isLoading) wx.hideLoading();
       if (e.errMsg && !e.errMsg.includes('cancel')) this.showError('操作失败', e);
     }
   },
@@ -489,11 +670,18 @@ Page({
   },
   emitOcrResult() {
     try {
+      // AI 草稿作为手动标签缺失字段的兜底：人工标记过的字段优先（人工 > AI）；
+      // 类型对齐 numberTag 的字符串形态，回填端 order-edit 按原逻辑 Number() 转换
+      const ai = this.data.aiDraft || null;
+      const aiNumStr = v => {
+        const n = Number(v);
+        return Number.isFinite(n) && n > 0 ? String(n) : '';
+      };
       const values = {
-        companyName: joinTag(this.data.blocks, 'company'),
-        styleNumber: joinTag(this.data.blocks, 'style'),
-        totalQuantity: numberTag(this.data.blocks, 'quantity'),
-        companyUnitPrice: numberTag(this.data.blocks, 'price'),
+        companyName: joinTag(this.data.blocks, 'company') || (ai && ai.companyName) || '',
+        styleNumber: joinTag(this.data.blocks, 'style') || (ai && ai.styleNumber) || '',
+        totalQuantity: numberTag(this.data.blocks, 'quantity') || aiNumStr(ai && ai.totalQuantity),
+        companyUnitPrice: numberTag(this.data.blocks, 'price') || aiNumStr(ai && ai.companyUnitPrice),
         fileID: this.data.fileID
       };
       // 尺码明细：按颜色分组回传（有配对结果的组）；单一未分色组保留旧 sizes 字段，回填端行为不变
@@ -505,8 +693,10 @@ Page({
           sizeMode: g.entries.some(x => !/^\d+$/.test(x.name)) ? 'alpha' : 'number'
         }));
         if (groups.length === 1 && !groups[0].name) {
-          values.sizes = groups[0].sizes;
-          values.sizeMode = groups[0].sizeMode;
+          // 单色（未分色）组：group 上只有 entries（没有 sizes 字段），需映射为回填端期待的 [{name,qty}]，
+          // 否则 values.sizes 为 undefined，order-edit 单色分支的尺码明细不会回填
+          values.sizes = groups[0].entries.map(x => ({ name: x.name, qty: Number(x.qty) }));
+          values.sizeMode = groups[0].entries.some(x => !/^\d+$/.test(x.name)) ? 'alpha' : 'number';
         }
       }
       try {
@@ -577,8 +767,10 @@ function normalizeBlocks(data, imageWidth, imageHeight) {
       rawH: height,
       left: clamp(left / imageWidth * 100),
       top: clamp(top / imageHeight * 100),
-      width: Math.max(8, clamp(width / imageWidth * 100)),
-      height: Math.max(4, clamp(height / imageHeight * 100)),
+      // 只保留极小点击兜底（1.5%），不得撑大：真实框宽多在 2-4%，此前强制最小 8% 宽
+      // 让所有列的框互相重叠，列配对（matchByX）全线失准（B0823-20 真机横板单据事故）
+      width: Math.max(1.5, clamp(width / imageWidth * 100)),
+      height: Math.max(1.5, clamp(height / imageHeight * 100)),
       tag: 'ignore',
       tagLabel: ''
     });
@@ -734,14 +926,15 @@ const QTY_HEADER_WORDS = ['数量', '件数', '合计', '总数', '小计', '订
 // ================= 颜色识别（多颜色分尺码） =================
 // 颜色词表：多字词优先，单字底色兼容"字+色"或与尺码/数字粘连（"黑S"），英文色名全词匹配。
 // 按实际单据词汇直接往列表里追加即可。
-const COLOR_MULTI_WORDS = ['藏青', '藏蓝', '军绿', '酒红', '卡其', '天蓝', '湖蓝', '深灰', '浅灰', '花灰', '枚红', '豆绿', '果绿', '墨绿', '翠绿', '土黄', '姜黄', '米白', '奶白', '雪白', '纯白', '象牙', '炭黑', '深蓝', '浅蓝', '宝蓝', '黑灰', '蓝灰', '绿灰', '桔色', '橘色', '橙色', '棕色', '咖色', '驼色', '杏色', '米色', '粉色', '紫色', '灰色', '绿色', '蓝色', '黄色', '红色', '白色', '黑色', '彩色', '花色'];
-const COLOR_SINGLE_CHARS = '黑白红蓝绿黄灰紫粉棕咖米杏驼';
+const COLOR_MULTI_WORDS = ['大红', '粉红', '玫红', '洋红', '品红', '桃红', '枣红', '梅红', '绯红', '紫红', '豆沙', '香槟', '咖啡', '奶咖', '可可', '藕粉', '藕色', '裸色', '肤色', '金色', '银色', '青色', '青灰', '豆青', '军蓝', '靛蓝', '靛青', '烟灰', '雾蓝', '雾霾蓝', '草绿', '苹果绿', '橄榄绿', '芥末黄', '芥末绿', '铁灰', '麻灰', '蛋黄', '嫩黄', '鹅黄', '桔红', '橘红', '藏青', '藏蓝', '军绿', '酒红', '卡其', '天蓝', '湖蓝', '深灰', '浅灰', '花灰', '枚红', '豆绿', '果绿', '墨绿', '翠绿', '土黄', '姜黄', '米白', '奶白', '雪白', '纯白', '象牙', '炭黑', '深蓝', '浅蓝', '宝蓝', '黑灰', '蓝灰', '绿灰', '桔色', '橘色', '橙色', '棕色', '咖色', '驼色', '杏色', '米色', '粉色', '紫色', '灰色', '绿色', '蓝色', '黄色', '红色', '白色', '黑色', '彩色', '花色'];
+const COLOR_SINGLE_CHARS = '黑白红蓝绿黄灰紫粉棕咖米杏驼青';
 const COLOR_EN_WORDS = ['black', 'white', 'red', 'blue', 'green', 'yellow', 'gray', 'grey', 'pink', 'purple', 'brown', 'navy', 'khaki', 'beige', 'orange', 'wine'];
 const COLOR_STRIP_RE = new RegExp('(?:' + COLOR_MULTI_WORDS.join('|') + '|[' + COLOR_SINGLE_CHARS + '])色?', 'g');
 const COLOR_EN_STRIP_RE = new RegExp('\\b(?:' + COLOR_EN_WORDS.join('|') + ')\\b', 'gi');
 
 // token 是否携带颜色词，返回规范色名（中文补"色"后缀、英文小写）；表头词/尺码/纯数字不参与。
-// 前缀粘连只放行"色+少量字母数字"（黑S/黑100），"白底黑花/红酒"这类长词不误判
+// 前缀粘连只放行"色+少量字母数字(+单位)"（黑S/黑100/黑色100件），"白底黑花/红酒"这类长词不误判
+const COLOR_STICK_RE = /^[A-Za-z0-9]{1,4}(件|双|条|个|张)?$/;
 function detectColorToken(raw) {
   const t = String(raw || '').trim();
   if (!t) return '';
@@ -752,19 +945,26 @@ function detectColorToken(raw) {
   const norm = w => /色$/.test(w) ? w : w + '色';
   for (const w of COLOR_MULTI_WORDS) {
     if (t === w || t === w + '色') return norm(w);
-    if (t.length > w.length && t.startsWith(w) && /^[A-Za-z0-9]{1,4}$/.test(t.slice(w.length))) return norm(w);
+    if (t.length > w.length && t.startsWith(w) && COLOR_STICK_RE.test(t.slice(w.length))) return norm(w);
   }
   if (COLOR_SINGLE_CHARS.indexOf(t[0]) >= 0) {
     const rest = t.slice(1);
-    if (rest === '' || rest === '色' || /^[A-Za-z0-9]{1,4}$/.test(rest)) return t[0] + '色';
+    if (rest === '' || rest === '色' || COLOR_STICK_RE.test(rest)) return t[0] + '色';
   }
   return '';
 }
 
-// 行内首个显式颜色词（无则 ''）
+// 行内显式颜色词（无则 ''）。一行出现多种不同颜色（"绿色 棕色"并排的图例/表头行）
+// 时返回 ''——取第一个会把整片区域误挂到单一颜色（B0823-20 真机：棕色被绿色吞掉）
 function explicitColorOf(line) {
-  for (const t of line.tokens) { const c = detectColorToken(t.text); if (c) return c; }
-  return '';
+  let found = '';
+  for (const t of line.tokens) {
+    const c = detectColorToken(t.text);
+    if (!c) continue;
+    if (found && found !== c) return '';
+    found = c;
+  }
+  return found;
 }
 
 // 颜色桶：每个颜色一组独立的各通道结果，未分色用 '' 键；list() 按首次出现顺序返回
@@ -784,9 +984,10 @@ function createColorBuckets() {
   };
 }
 
-// 行颜色归组：含颜色词的行开启/切换当前颜色；其后 6% 图高内的行继承该色（容纳
-// "颜色行+数量行"分块的情况），更远的行归未分色。同名色合并；显式颜色超过 6 个的
-// 多余色归未分色（防 OCR 噪音刷出一堆空组）
+// 行颜色归组：含颜色词的行开启/切换当前颜色；其后 10% 图高内的行继承该色（容纳
+// "颜色行+数量行"分块、拍照稍远行距拉大的情况），更远的行归未分色。同名色合并；
+// 显式颜色超过 8 个的多余色归未分色并断开继承（防 OCR 噪音刷出一堆空组，也防止
+// 超限颜色行误挂到上一个颜色组）
 function assignLineColors(lines) {
   const result = new Array(lines.length).fill('');
   const seen = [];
@@ -796,7 +997,11 @@ function assignLineColors(lines) {
     const name = explicitColorOf(l);
     if (name) {
       if (!seen.includes(name)) {
-        if (seen.length >= 6) return; // 超上限的颜色当未处理
+        if (seen.length >= 8) {
+          current = '';
+          lastColorBottom = -Infinity;
+          return;
+        }
         seen.push(name);
       }
       current = name;
@@ -804,10 +1009,50 @@ function assignLineColors(lines) {
       result[i] = name;
       return;
     }
-    if (current && l.top - lastColorBottom <= 6) { result[i] = current; return; }
+    if (current && l.top - lastColorBottom <= 10) { result[i] = current; return; }
     current = '';
   });
   return result;
+}
+
+// 颜色识别诊断日志：识别到的颜色及行数 + "疑似颜色词但没进词表"的候选。
+// 写入页面"配对日志"，用户截图即可远程判断漏了哪个色名、该往词表补什么词
+function buildColorLog(lines, lineColors) {
+  const counts = {};
+  const candidates = [];
+  const candSeen = {};
+  lines.forEach((l, i) => {
+    const c = lineColors[i] || '';
+    if (c) counts[c] = (counts[c] || 0) + 1;
+    l.tokens.forEach(t => {
+      const s = String(t.text || '').trim();
+      if (!/^[\u4e00-\u9fa5]{1,4}色$/.test(s)) return;
+      if (SIZE_HEADER_WORDS.includes(s) || QTY_HEADER_WORDS.includes(s) || ORDER_ROW_WORDS.includes(s)) return;
+      if (detectColorToken(s)) return;
+      if (!candSeen[s]) { candSeen[s] = true; candidates.push(s); }
+    });
+  });
+  const out = [];
+  const names = Object.keys(counts);
+  out.push('颜色识别: ' + (names.length ? names.map(n => n + '×' + counts[n] + '行').join(' ') : '无（全部归未分色）'));
+  if (candidates.length) {
+    out.push('疑似颜色词未入词表: ' + candidates.slice(0, 10).join('、') + '（若这是颜色，把它加进词表即可）');
+  }
+  // 图例多色行（"绿色 棕色"同排出现）：颜色词只存在于图例、表格行没有颜色文字时，
+  // 自动分色天然不可用——明确告知走手动建组，不留"为什么没识别出颜色"的疑问
+  const legendLines = [];
+  lines.forEach(l => {
+    const distinct = [];
+    l.tokens.forEach(t => {
+      const c = detectColorToken(t.text);
+      if (c && distinct.indexOf(c) < 0) distinct.push(c);
+    });
+    if (distinct.length >= 2) legendLines.push(distinct.join('+'));
+  });
+  if (legendLines.length && !names.length) {
+    out.push('颜色词只出现在图例行(' + legendLines.slice(0, 3).join('、') + ')，表格数据行没有颜色文字 → 自动分色不可用，请点"＋添加颜色"手动分组');
+  }
+  return out;
 }
 
 // 尺码 token 归一化：小写转大写、去"码/号"后缀、XXL→2XL 等重复X写法归一；不是尺码返回 ''
@@ -843,12 +1088,14 @@ function tokenizeLine(text) {
     .filter(Boolean);
 }
 
-// 拆开粘连 token："S码100"、"M200" → ["S", "100"]
+// 拆开粘连 token："S码100"、"M200" → ["S", "100"]。
+// 数量部分最多 3 位（≤999）：款号"字母+4位数字"（L2197）不能拆成 L=2197 件——
+// B0823-20 真机事故：款号被当尺码数量配对，直接得出 L=2197
 function expandTokens(tokens) {
   const out = [];
   tokens.forEach(t => {
     const m = String(t).match(/^([2-5]?X{0,5}[SL]|M)码?(\d{1,6})$/i);
-    if (m) { out.push(m[1], m[2]); return; }
+    if (m && m[2].length <= 3) { out.push(m[1], m[2]); return; }
     out.push(t);
   });
   return out;
@@ -912,6 +1159,12 @@ function buildLines(blocks) {
     if (cur) {
       const avgH = cur.blocks.reduce((s, x) => s + x.height, 0) / cur.blocks.length;
       const meanCenter = cur.blocks.reduce((s, x) => s + x.top + x.height / 2, 0) / cur.blocks.length;
+      // 竖排文字常被 OCR 合成"整列大块"（高 20-40%+）：既不并入行（会把相距很远的行黏成
+      // 一行），也不让普通小块并进大块行，双向隔离（B0823-20 真机左侧尺码竖列事故）
+      if (b.height > Math.max(avgH * 3, 8) || (avgH > 8 && b.height * 3 < avgH)) {
+        lines.push({ blocks: [b] });
+        return;
+      }
       if (Math.abs(b.top + b.height / 2 - meanCenter) < avgH * 0.85) { cur.blocks.push(b); return; }
     }
     lines.push({ blocks: [b] });
@@ -1304,8 +1557,13 @@ function detectSizes(blocks) {
   const consumed = new Set();
   const headerLog = []; // 页面"配对日志"调试信息
   const summarySeeds = {}; // color -> [汇总候选数字]：表头行被排除配对的小计/合计值，供漏码推导
+  // 颜色识别诊断（识别到哪些色、哪些疑似色名没进词表）——多颜色识别问题的远程排查入口
+  headerLog.push.apply(headerLog, buildColorLog(lines, lineColors));
   for (let i = 0; i < lines.length; i++) {
     if (consumed.has(i)) continue;
+    // 竖排整列大块（高>15%图高）不是表头行：防止左侧尺码竖列被当表头扫描
+    // （B0823-21 真机：竖列被当表头，待配对混入整列尺码名，日志出现"下方329%"荒谬值）
+    if (lines[i].height > 15) continue;
     const headerTokens = classifySizeHeader(lines[i]);
     if (!headerTokens.length) continue;
     // 纯数字"尺码段"旁边还有标签（如"幅宽 150 160"规格行）→ 更可能是尺寸值而非尺码表头

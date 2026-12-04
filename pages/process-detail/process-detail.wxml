@@ -5,7 +5,11 @@
   </view>
 
   <view class="card">
-    <view class="field">
+    <view class="mode-toggle">
+      <view class="mode-btn {{processType === 'piece' ? 'active' : ''}}" bindtap="switchProcessType">计件</view>
+      <view class="mode-btn {{processType === 'time' ? 'active' : ''}}" bindtap="switchProcessType">计时</view>
+    </view>
+    <view wx:if="{{processType === 'piece'}}" class="field">
       <text class="label">{{processName}}参考单价（元/件）</text>
       <input class="input" type="digit" placeholder="例如 2.00" value="{{unitPrice}}" cursor-spacing="24" bindinput="inputPrice"/>
     </view>
@@ -13,8 +17,8 @@
       <button class="primary-btn" bindtap="openAddModal">＋ 添加工人</button>
       <button class="secondary-btn" bindtap="openWorkerManager">新建工人</button>
     </view>
-    <!-- 全局总量校验按钮 -->
-    <button class="check-total-btn" bindtap="checkTotal">🔍 检验总数</button>
+    <!-- 全局总量校验按钮（仅计件模式） -->
+    <button wx:if="{{processType === 'piece'}}" class="check-total-btn" bindtap="checkTotal">🔍 检验总数</button>
   </view>
 
   <view class="section-title">已分配工人 <text>{{records.length}} 人次</text></view>
@@ -41,8 +45,8 @@
       <text class="subtotal">¥{{item.formattedSubtotal}}</text>
     </view>
     <view class="record-actions">
-      <button size="mini" hover-class="btn-hover" data-id="{{item._id}}" bindtap="openEditModal">修改件数/单价</button>
-      <button size="mini" class="danger" hover-class="btn-hover-danger" data-id="{{item._id}}" bindtap="revokeRecord">冲正删除</button>
+      <button size="mini" hover-class="btn-hover" data-id="{{item._id}}" data-type="piece" bindtap="openEditModal">修改件数/单价</button>
+      <button size="mini" class="danger" hover-class="btn-hover-danger" data-id="{{item._id}}" data-type="piece" bindtap="deleteRecord">冲正删除</button>
     </view>
   </view>
 
@@ -52,6 +56,33 @@
     <view class="empty-state-title">还没有分配工人</view>
     <view class="empty-state-desc">为「{{processName}}」登记工人完成件数，工资将自动汇总</view>
     <button class="empty-state-btn" hover-class="btn-hover" bindtap="openAddModal">＋ 添加工人</button>
+  </view>
+
+  <!-- ========== 计时记录列表 ========== -->
+  <view wx:if="{{timeRecords.length}}" class="section-title" style="margin-top: 20rpx;">计时记录 <text>{{timeRecords.length}} 条</text></view>
+  <view
+    wx:for="{{timeRecords}}"
+    wx:key="_id"
+    class="card record card-item time-record-card hoverable"
+    hover-class="item-hover"
+    hover-stay-time="120"
+  >
+    <view class="record-head">
+      <view class="avatar time-avatar">{{item.workerName}}</view>
+      <view class="record-main">
+        <view class="worker">{{item.workerName}}</view>
+        <view class="muted">⏱ {{item.processName}} · {{item.hours}} 小时 × ¥{{item.formattedHourlyRate}}</view>
+        <view class="muted">日期：{{item.date}}</view>
+        <view wx:if="{{item.remark}}" class="muted">备注：{{item.remark}}</view>
+      </view>
+      <view class="time-amount-col">
+        <text class="time-label">工时费</text>
+        <text class="subtotal time-amount">¥{{item.formattedAmount}}</text>
+      </view>
+    </view>
+    <view class="record-actions">
+      <button size="mini" class="danger" hover-class="btn-hover-danger" data-id="{{item.miscFeeId}}" data-type="time" bindtap="deleteRecord">删除</button>
+    </view>
   </view>
 
   <!-- ========== 新增/编辑工票弹窗（遮罩点击外部关闭；弹窗自身滚动，不依赖 flex 高度计算） ========== -->
@@ -76,62 +107,103 @@
               </view>
             </view>
 
-          <!-- 单价 + 完成件数 -->
-          <view class="two-col">
-            <view class="field">
-              <text class="label">单价（元/件） *</text>
-              <input class="input" type="digit" placeholder="例如 2" value="{{form.unitPrice}}" data-key="unitPrice" cursor-spacing="24" adjust-position="{{false}}" bindinput="inputForm"/>
-            </view>
-            <view class="field">
-              <text class="label">完成件数（自动计算）</text>
-              <input class="input" type="number" placeholder="尺码合计自动填入" value="{{form.completedQuantity}}" disabled="{{true}}"/>
-            </view>
-          </view>
-
-          <!-- 产品类型 + 颜色（都可选择；整框热区，点击空白处同样响应） -->
-          <view class="two-col">
-            <view class="field">
-              <text class="label">产品类型 *</text>
-              <picker class="input picker-input" range="{{garmentOptions}}" value="{{form.garmentIndex}}" bindchange="pickGarment">
-                <view class="picker-inner">{{form.garment}}<text class="picker-caret">▾</text></view>
-              </picker>
-            </view>
-            <view class="field">
-              <text class="label">颜色 *</text>
-              <picker wx:if="{{colorList.length}}" class="input picker-input" range="{{colorList}}" value="{{colorIndex}}" bindchange="pickColor">
-                <view class="picker-inner {{form.color ? '' : 'placeholder'}}">{{form.color || '请选择颜色'}}<text class="picker-caret">▾</text></view>
-              </picker>
-              <input wx:else class="input" placeholder="例如 白色" value="{{form.color}}" data-key="color" cursor-spacing="24" adjust-position="{{false}}" bindinput="inputForm"/>
-            </view>
-          </view>
-
-          <!-- 自定义产品类型 -->
-          <view class="field" wx:if="{{form.garment === '其他'}}">
-            <text class="label">自定义产品类型 *</text>
-            <input class="input" placeholder="例如 马甲、长裤" value="{{form.customGarment}}" data-key="customGarment" cursor-spacing="24" adjust-position="{{false}}" bindinput="inputForm"/>
-          </view>
-
-          <!-- 尺码选择区域（有尺码配置时显示；已被其他工人占用的尺码置灰并禁止选中；数量只读，由订单配置决定） -->
-          <view class="field size-section" wx:if="{{currentColorConfig && currentColorConfig.sizes && currentColorConfig.sizes.length}}">
-            <text class="label">{{currentColorConfig.mode==='alpha'?'各尺码数量':'各长度数量'}}（点击选择，数量由订单配置自动填入，不可手动修改）</text>
-            <scroll-view scroll-x class="size-input-scroll">
-              <view class="size-input-row">
-                <view class="size-input-item" wx:for="{{sizeTags}}" wx:key="name" wx:for-item="t">
-                  <view class="size-tag-btn {{t.state === 'selected' || t.state === 'conflict' ? 'selected' : ''}} {{t.state === 'disabled' ? 'disabled' : ''}} {{t.state === 'conflict' ? 'conflict' : ''}}" data-size="{{t.name}}" bindtap="toggleSize">
-                    <text wx:if="{{t.selected}}">✓ </text>{{t.name}}{{t.mode==='alpha'?'码':''}}
-                  </view>
-                  <text wx:if="{{t.occupied && !t.selected}}" class="occ-tip">已分配 {{t.occName}}</text>
-                  <text wx:if="{{t.occupied && t.selected}}" class="occ-tip conflict-tip">与 {{t.occName}} 重复，点击取消</text>
-                  <input wx:if="{{t.selected}}" class="size-qty-input size-qty-readonly" type="number" placeholder="0" value="{{sizeQuantities[t.name]}}" data-size="{{t.name}}" disabled="{{true}}" adjust-position="{{false}}"/>
-                  <view wx:else class="size-qty-disabled">—</view>
-                </view>
+          <!-- 计件模式字段 -->
+          <block wx:if="{{processType === 'piece'}}">
+            <!-- 单价 + 完成件数 -->
+            <view class="two-col">
+              <view class="field">
+                <text class="label">单价（元/件） *</text>
+                <input class="input" type="digit" placeholder="例如 2" value="{{form.unitPrice}}" data-key="unitPrice" cursor-spacing="24" adjust-position="{{false}}" bindinput="inputForm"/>
               </view>
-            </scroll-view>
-            <view class="size-total">尺码合计：<text class="size-total-num">{{form.completedQuantity || 0}}</text> 件（自动同步到完成件数）</view>
-          </view>
+              <view class="field">
+                <text class="label">完成件数{{completedQtyReadonly ? '（自动计算）' : '（本工人完成数）'}}</text>
+                <input class="input" type="number" placeholder="{{!form.color ? '请先选择颜色' : (completedQtyReadonly ? '尺码合计自动填入' : '填本工人实际完成数')}}" value="{{form.completedQuantity}}" disabled="{{completedQtyReadonly}}" data-key="completedQuantity" bindinput="inputForm"/>
+              </view>
+            </view>
 
-          <!-- 提示 -->
-          <view wx:if="{{colorList.length && !form.color}}" class="hint-tip">请先选择颜色，系统将根据该颜色的尺码配置显示输入框</view>
+            <!-- 产品类型 + 颜色（都可选择；整框热区，点击空白处同样响应） -->
+            <view class="two-col">
+              <view class="field">
+                <text class="label">产品类型 *</text>
+                <picker class="input picker-input" range="{{garmentOptions}}" value="{{form.garmentIndex}}" bindchange="pickGarment">
+                  <view class="picker-inner">{{form.garment}}<text class="picker-caret">▾</text></view>
+                </picker>
+              </view>
+              <view class="field">
+                <text class="label">颜色 *</text>
+                <picker wx:if="{{colorList.length}}" class="input picker-input {{!form.color ? 'input-warn' : ''}}" range="{{colorList}}" value="{{colorIndex}}" bindchange="pickColor">
+                  <view class="picker-inner {{form.color ? '' : 'placeholder'}}">{{form.color || '请选择颜色'}}<text class="picker-caret">▾</text></view>
+                </picker>
+                <input wx:else class="input {{!form.color ? 'input-warn' : ''}}" placeholder="例如 白色" value="{{form.color}}" data-key="color" cursor-spacing="24" adjust-position="{{false}}" bindinput="inputForm"/>
+              </view>
+            </view>
+
+            <!-- 未选颜色醒目提示：订单配了颜色就引导先选；订单压根没填颜色（颜色框为手动输入）时，
+                 件数无法自动带出，明确引导去编辑生产单补颜色，避免件数框灰着被误以为是 bug -->
+            <view wx:if="{{!form.color}}" class="hint-tip color-warn">
+              <text wx:if="{{colorList.length}}">📌 请先点击右侧选择「颜色」，系统会按该颜色的尺码配置自动带出完成件数</text>
+              <text wx:else>⚠️ 这张生产单还没填写颜色，暂时无法按尺码自动带出件数。请先到「编辑生产单」补上颜色和尺码，再回来录工票</text>
+            </view>
+
+            <!-- 自定义产品类型 -->
+            <view class="field" wx:if="{{form.garment === '其他'}}">
+              <text class="label">自定义产品类型 *</text>
+              <input class="input" placeholder="例如 马甲、长裤" value="{{form.customGarment}}" data-key="customGarment" cursor-spacing="24" adjust-position="{{false}}" bindinput="inputForm"/>
+            </view>
+
+            <!-- 尺码选择区域（有尺码配置时显示；已被其他工人占用的尺码置灰并禁止选中；数量只读，由订单配置决定） -->
+            <view class="field size-section" wx:if="{{currentColorConfig && currentColorConfig.sizes && currentColorConfig.sizes.length}}">
+              <text class="label">{{currentColorConfig.mode==='alpha'?'各尺码数量':'各长度数量'}}（点击选择，数量由订单配置自动填入，不可手动修改）</text>
+              <scroll-view scroll-x class="size-input-scroll">
+                <view class="size-input-row">
+                  <view class="size-input-item" wx:for="{{sizeTags}}" wx:key="name" wx:for-item="t">
+                    <view class="size-tag-btn {{t.state === 'selected' || t.state === 'conflict' ? 'selected' : ''}} {{t.state === 'disabled' ? 'disabled' : ''}} {{t.state === 'conflict' ? 'conflict' : ''}}" data-size="{{t.name}}" bindtap="toggleSize">
+                      <text wx:if="{{t.selected}}">✓ </text>{{t.name}}{{t.mode==='alpha'?'码':''}}
+                    </view>
+                    <text wx:if="{{t.occupied && !t.selected}}" class="occ-tip">已分配 {{t.occName}}</text>
+                    <text wx:if="{{t.occupied && t.selected}}" class="occ-tip conflict-tip">与 {{t.occName}} 重复，点击取消</text>
+                    <input wx:if="{{t.selected}}" class="size-qty-input size-qty-readonly" type="number" placeholder="0" value="{{sizeQuantities[t.name]}}" data-size="{{t.name}}" disabled="{{true}}" adjust-position="{{false}}"/>
+                    <view wx:else class="size-qty-disabled">—</view>
+                  </view>
+                </view>
+              </scroll-view>
+              <view class="size-total">尺码合计：<text class="size-total-num">{{form.completedQuantity || 0}}</text> 件（自动同步到完成件数）</view>
+            </view>
+
+            <!-- 无尺码(不分码)：显示该颜色总数/已分配/可录，完成件数手填 -->
+            <view class="field" wx:if="{{processType === 'piece' && !completedQtyReadonly && nosizeHint}}">
+              <view class="nosize-hint">{{nosizeHint}}</view>
+            </view>
+          </block>
+
+          <!-- 计时模式字段 -->
+          <block wx:if="{{processType === 'time'}}">
+            <view class="two-col">
+              <view class="field">
+                <text class="label">时薪（元/小时） *</text>
+                <input class="input" type="digit" placeholder="例如 25" value="{{form.hourlyRate}}" data-key="hourlyRate" cursor-spacing="24" adjust-position="{{false}}" bindinput="inputForm"/>
+              </view>
+              <view class="field">
+                <text class="label">小时数 *</text>
+                <input class="input" type="digit" placeholder="例如 4" value="{{form.hours}}" data-key="hours" cursor-spacing="24" adjust-position="{{false}}" bindinput="inputForm"/>
+              </view>
+            </view>
+            <view class="time-calc-preview">
+              <text>工时费 = </text>
+              <text class="calc-val">{{form.hours || 0}} 小时 × ¥{{form.hourlyRate || 0}} = </text>
+              <text class="calc-highlight">¥{{form.totalCost}}</text>
+            </view>
+            <view class="field">
+              <text class="label">工作日期 *</text>
+              <picker mode="date" value="{{form.date}}" bindchange="inputForm" data-key="date">
+                <view class="input">{{form.date || '请选择日期'}}</view>
+              </picker>
+            </view>
+            <view class="field">
+              <text class="label">备注</text>
+              <input class="input" placeholder="选填" value="{{form.timeRemark}}" data-key="timeRemark" cursor-spacing="24" adjust-position="{{false}}" bindinput="inputForm"/>
+            </view>
+          </block>
         </view>
       </view>
 
@@ -155,4 +227,5 @@
       </view>
     </view>
   </view>
+
 </view>

@@ -1,11 +1,19 @@
 const app = getApp();
 const dbUtils = require('../../数据库工具类');
+// OCR 拍照图片方向矫正（横屏识别不了的根因修复）+ 远程止血开关预取
+const { normalizeOcrImage, refreshRotateConfig } = require('../../utils/image-process.js');
+// 款号规范化（手写/OCR 校准：删空格、字母大写、丫→Y 等；歧义字符只提示不改）
+const { normalizeStyleNumber } = require('../../utils/normalizeStyle.js');
 const GARMENTS = ['上衣', '裤子', '裙子', '外套', '其他'];
 // 字母尺码序，与 size-picker / monthlySummary 的 ALPHA_SIZES 保持一致（OCR 回填排序用）
 const ALPHA_SIZES = ['5XS', '4XS', '3XS', '2XS', 'XS', 'S', 'M', 'L', 'XL', '2XL', '3XL', '4XL', '5XL'];
+// 新建工单草稿的本地存储键（图片存的是云端 fileID，草稿可跨次恢复）
+const DRAFT_KEY = 'order_edit_draft';
 
 Page({
   data: {
+    // 自定义导航栏尺寸（onLoad 按机型计算，默认值兜底）
+    statusBarHeight: 20, navBarHeight: 44, navBarTotalHeight: 64, navPadRight: 16,
     isEdit: false, orderId: '', companies: [], templates: [], allTemplates: [],
     companyIndex: -1, templateIndex: -1, companyName: '', templateName: '',
     templateKeyword: '', imageList: [], imageUrlList: [], garmentOptions: GARMENTS, totalQuantity: 0,
@@ -17,17 +25,155 @@ Page({
     sizeModalMode: 'alpha',
     sizeModalSizes: [],
     // 数量对齐
-    quantityManuallyEdited: {}
+    quantityManuallyEdited: {},
+    // 款号查重
+    duplicateWarnings: [],
+    duplicateTotal: 0,
+    duplicateRange: 'month',
+    // 款号校准：歧义/手写字符的常驻人工核对提示（不阻断保存）
+    styleNoHint: ''
   },
   onLoad(options) {
+    refreshRotateConfig(); // 后台预取 OCR 止血开关（不阻塞页面加载，取不到默认开启）
+    this._initNavBar();
     this.setData({ isEdit: !!options.id, orderId: options.id || '' });
-    this.loadOptions().then(() => options.id ? this.loadOrder(options.id) : this.recalculateTotal());
+    this.loadOptions().then(() => options.id ? this.loadOrder(options.id) : this.afterNewReady());
+  },
+  // 计算自定义导航栏高度（状态栏 + 与右上角胶囊对齐的导航内容区）
+  _initNavBar() {
+    try {
+      const win = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
+      const statusBarHeight = win.statusBarHeight || 20;
+      const screenWidth = win.screenWidth || win.windowWidth || 375;
+      let navBarHeight = 44, navPadRight = 16;
+      if (typeof wx.getMenuButtonBoundingClientRect === 'function') {
+        const menu = wx.getMenuButtonBoundingClientRect();
+        if (menu && menu.height) {
+          navBarHeight = (menu.top - statusBarHeight) * 2 + menu.height;
+          // 右侧内容止于胶囊左边界，避免"保存草稿"与系统胶囊重叠
+          navPadRight = screenWidth - menu.left + 8;
+        }
+      }
+      this.setData({ statusBarHeight, navBarHeight, navBarTotalHeight: statusBarHeight + navBarHeight, navPadRight });
+    } catch (e) { /* 用默认值兜底 */ }
   },
   onShow() { if (this.data.orderId || this.data.companies.length) this.loadOptions(); },
   onPullDownRefresh() {
     // 仅刷新下拉数据，避免覆盖表单中未保存的输入
     this.loadOptions().finally(() => wx.stopPullDownRefresh());
   },
+
+  // ───────── 草稿（仅新建模式）─────────
+  // 判断表单是否已有实质内容（决定要不要保存草稿）
+  _hasDraftContent() {
+    const f = this.data.form || {};
+    if (String(f.styleNumber || '').trim()) return true;
+    if (f.companyId) return true;
+    if (f.templateId) return true;
+    if (String(f.companyUnitPrice || '').trim()) return true;
+    if (this.data.imageList && this.data.imageList.length) return true;
+    const items = f.items || [];
+    for (const it of items) {
+      if (String(it.color || '').trim() || String(it.quantity || '').trim()) return true;
+      if (it.sizeConfig && it.sizeConfig.sizes && it.sizeConfig.sizes.length) return true;
+    }
+    return false;
+  },
+  // 右上角"保存草稿"：手动保存
+  saveDraft() {
+    if (this.data.isEdit) { wx.showToast({ title: '编辑模式无需草稿', icon: 'none' }); return; }
+    if (!this._hasDraftContent()) { wx.showToast({ title: '还没有可保存的内容', icon: 'none' }); return; }
+    this._persistDraft();
+    wx.showToast({ title: '草稿已保存' });
+  },
+  _persistDraft() {
+    try {
+      wx.setStorageSync(DRAFT_KEY, {
+        savedAt: Date.now(),
+        form: this.data.form,
+        companyIndex: this.data.companyIndex,
+        companyName: this.data.companyName,
+        templateIndex: this.data.templateIndex,
+        templateName: this.data.templateName,
+        templateKeyword: this.data.templateKeyword,
+        imageList: this.data.imageList,
+        totalQuantity: this.data.totalQuantity
+      });
+    } catch (e) {
+      wx.showToast({ title: '草稿保存失败', icon: 'none' });
+    }
+  },
+  _clearDraft() { try { wx.removeStorageSync(DRAFT_KEY); } catch (e) {} },
+  // 自定义返回箭头：新建且有内容时询问"保存 / 不保存"，否则直接返回
+  onBack() {
+    if (this.data.isEdit) { wx.navigateBack(); return; }
+    if (this._hasDraftContent()) {
+      wx.showModal({
+        title: '保存草稿',
+        content: '工单尚未填写完成，是否保存草稿，下次继续录入？',
+        confirmText: '保存',
+        cancelText: '不保存',
+        success: (res) => {
+          if (res.confirm) {
+            this._persistDraft();
+            this._draftHandled = true; // 已按"保存"处理离开，阻止 onUnload 重复存
+            wx.navigateBack();
+          } else if (res.cancel) {
+            this._clearDraft();
+            this._draftHandled = true;
+            wx.navigateBack();
+          }
+          // 点遮罩/X 关闭：留在当前页，不动作
+        }
+      });
+      return;
+    }
+    this._clearDraft();
+    wx.navigateBack();
+  },
+  // 兜底：胶囊返回 / 手势滑动 / 物理返回键绕过自定义箭头时，自动保存草稿不丢内容
+  onUnload() {
+    if (this.data.isEdit || this._draftHandled) return;
+    if (this._hasDraftContent()) this._persistDraft();
+  },
+  // 新建模式、基础资料加载完成后：检测草稿并询问是否继续
+  afterNewReady() {
+    this.recalculateTotal();
+    let draft = null;
+    try { draft = wx.getStorageSync(DRAFT_KEY); } catch (e) {}
+    if (draft && draft.form) {
+      wx.showModal({
+        title: '恢复草稿',
+        content: '检测到上次未填写完成的工单，是否继续录入？',
+        confirmText: '继续',
+        cancelText: '丢弃',
+        success: (res) => {
+          if (res.confirm) this._restoreDraft(draft);
+          else this._clearDraft();
+        }
+      });
+    }
+  },
+  async _restoreDraft(draft) {
+    this.setData({
+      form: draft.form,
+      companyIndex: typeof draft.companyIndex === 'number' ? draft.companyIndex : -1,
+      companyName: draft.companyName || '',
+      templateIndex: typeof draft.templateIndex === 'number' ? draft.templateIndex : -1,
+      templateName: draft.templateName || '',
+      templateKeyword: draft.templateKeyword || '',
+      imageList: draft.imageList || [],
+      totalQuantity: draft.totalQuantity || 0
+    }, async () => {
+      this.recalculateTotal();
+      if (draft.imageList && draft.imageList.length) {
+        const urls = await this.resolveImageUrls(draft.imageList);
+        this.setData({ imageUrlList: urls });
+      }
+    });
+    wx.showToast({ title: '草稿已恢复', icon: 'none' });
+  },
+
   async loadOptions() {
     try {
       const { companies, templates } = await dbUtils.getMasterData();
@@ -341,17 +487,26 @@ Page({
     try {
       // 每次识图都重新拍照/选图：不能复用款式照片第一张的 fileID，
       // 否则第二张单据永远识别的是旧图（此前"连续识别两张报图片准备失败"的根因）
+      // sizeType 用 compressed（用户要求：免费版云存储空间有限）：
+      // 原图 7MB 只留在手机本地临时目录由微信自动清理，云上只存矫正后的小图（几百 KB）；
+      // 压缩图仍保留 EXIF 方向标记，横屏矫正不受影响
       const r = await wx.chooseImage({ count: 1, sizeType: ['compressed'], sourceType: ['album', 'camera'] });
-      const localPath = r.tempFilePaths[0];
-      wx.showLoading({ title: '上传图片中' }); isLoading = true;
-      const upload = await wx.cloud.uploadFile({ cloudPath: `orders/${Date.now()}-ocr.jpg`, filePath: localPath });
+      const rawPath = r.tempFilePaths[0];
+      wx.showLoading({ title: '处理图片中', mask: true }); isLoading = true;
+      // 横屏照片在此转正（EXIF 矫正 + 最长边压到 2560 + 抹掉 EXIF），失败逐层降级回原图
+      const norm = await normalizeOcrImage(rawPath);
+      const localPath = norm.filePath;
+      const upload = await wx.cloud.uploadFile({ cloudPath: `orders/${Date.now()}-${Math.floor(Math.random() * 100000)}-ocr.jpg`, filePath: localPath });
       const fileID = upload.fileID;
       // 识图图片同时计入款式资料（与 chooseImages 相同的 9 张上限），imageUrlList 同步维护防网格错位
       if (this.data.imageList.length < 9) {
         const urls = await this.resolveImageUrls([fileID]);
         this.setData({ imageList: this.data.imageList.concat(fileID), imageUrlList: this.data.imageUrlList.concat(urls[0] || fileID) });
       }
-      wx.navigateTo({ url: `/pages/ocr-extract/ocr-extract?fileID=${encodeURIComponent(fileID)}&localPath=${encodeURIComponent(localPath)}`, success: res => res.eventChannel.on('ocrResult', data => this.applyOcrResult(data)) });
+      // 矫正过才把原图路径带上：识别为空时 ocr-extract 会自动回退原图重试（rawW/H=原图像素尺寸）
+      const qs = `fileID=${encodeURIComponent(fileID)}&localPath=${encodeURIComponent(localPath)}` +
+        (norm.rotated ? `&rawPath=${encodeURIComponent(rawPath)}&rotated=1&w=${norm.width}&h=${norm.height}&rawW=${norm.rawWidth || 0}&rawH=${norm.rawHeight || 0}` : '');
+      wx.navigateTo({ url: `/pages/ocr-extract/ocr-extract?${qs}`, success: res => res.eventChannel.on('ocrResult', data => this.applyOcrResult(data)) });
     } catch (e) { if (e.errMsg && !e.errMsg.includes('cancel')) this.showSaveError('识图图片准备失败', e); } finally { if (isLoading) wx.hideLoading(); }
   },
   applyOcrResult(result) {
@@ -397,13 +552,27 @@ Page({
     if (result.companyName && !company) wx.showModal({ title: '公司未匹配', content: `识别到公司"${result.companyName}"，请在"合作公司"中手动选择或先到基础资料创建。`, showCancel: false });
     wx.showToast({ title: '识别内容已回填', icon: 'none' });
   },
-  saveOrder() {
+  async saveOrder() {
     const f = this.data.form;
+    // 保存前兜底规范化款号（自动/一键校准之外的最后保险），歧义字符同步常驻提示
+    {
+      const nr = normalizeStyleNumber(f.styleNumber);
+      if (nr.value !== String(f.styleNumber || '')) {
+        f.styleNumber = nr.value;
+        this.setData({ 'form.styleNumber': nr.value });
+      }
+      this.setData({ styleNoHint: nr.warnings.length ? nr.warnings[0] : '' });
+    }
     if (!f.styleNumber || !String(f.styleNumber).trim()) return toast('请填写款号');
     if (!this.data.totalQuantity) return toast('请至少填写一行产品明细数量');
     // 数量必须是正整数（拦截 0、负数、小数与非数字输入）
     if (f.items.some(item => { const q = Number(item.quantity); return !Number.isInteger(q) || q <= 0; })) {
       return toast('产品明细数量必须为正整数（不能为 0、负数或小数）');
+    }
+    // 颜色必填：工序分配页（第二步）按颜色建立尺码/件数体系，
+    // 没有颜色的明细行在报工时选不到颜色、无法录入件数，从源头拦住
+    if (f.items.some(item => !String(item.color || '').trim())) {
+      return toast('请为每行产品明细填写颜色（第二步分配工序需按颜色录入件数）');
     }
     // 尺码数量必须为非负整数，且已填的尺码合计需与该行数量一致（否则保存时被静默丢弃造成不一致）
     for (let i = 0; i < f.items.length; i++) {
@@ -434,13 +603,36 @@ Page({
     }
     if (f.items.some(item => item.garment === '其他' && !(item.customGarment || '').trim())) return toast('请填写自定义产品类型');
     if (!this.data.isEdit && !f.templateId) return toast('请选择工序模板');
+    const styleNo = String(this.data.form.styleNumber || '').trim();
+    const excludeOrderId = this.data.isEdit ? this.data.orderId : null;
     const missing = [];
     if (!f.companyId) missing.push('合作公司');
     if (String(f.companyUnitPrice ?? '').trim() === '' || !(Number(f.companyUnitPrice) >= 0)) missing.push('公司单价');
     if (!this.data.imageList.length) missing.push('款式图片');
-    if (missing.length) return wx.showModal({ title: '还有内容未填写', content: `尚未填写：${missing.join('、')}。是否继续保存？`, cancelText: '继续填写', confirmText: '继续保存', success: r => r.confirm && this.persistOrder() });
-    this.persistOrder();
+    if (missing.length) {
+      return wx.showModal({ title: '还有内容未填写', content: `尚未填写：${missing.join('、')}。是否继续保存？`, cancelText: '继续填写', confirmText: '继续保存', success: r => { if (r.confirm) this._finalizeSave(styleNo, excludeOrderId); } });
+    }
+    // 所有校验通过后，查重后再保存
+    this._finalizeSave(styleNo, excludeOrderId);
   },
+
+  // 保存终段统一入口：_saving 防重锁覆盖"查重 → 落库"整个网络窗口，连点/弱网重复触发直接忽略。
+  // persistOrder 成功后不释放锁（内部已触发 redirectTo 离开本页），失败或被拦截则立即释放允许重试。
+  async _finalizeSave(styleNo, excludeOrderId) {
+    if (this._saving) return;
+    this._saving = true;
+    try {
+      const blocked = await this.checkDuplicate(styleNo, true, excludeOrderId);
+      if (blocked) { this._saving = false; return; }
+      const ok = await this.persistOrder();
+      if (!ok) this._saving = false;
+    } catch (e) {
+      this._saving = false;
+      console.error('[saveOrder] 保存流程异常:', e);
+      this.showSaveError('生产单保存失败', e);
+    }
+  },
+  // 返回 true=已成功保存（页面即将跳转），false=保存被拦截或失败。供 _finalizeSave 决定是否释放防重锁
   async persistOrder() {
     const f = this.data.form;
     const db = app.globalData.db || wx.cloud.database();
@@ -454,7 +646,7 @@ Page({
         content: '订单ID无效，无法保存修改。请返回订单列表重新进入编辑页。\n\norderId=' + JSON.stringify(orderId),
         showCancel: false
       });
-      return;
+      return false;
     }
 
     // 编辑模式下，先验证文档是否存在
@@ -470,7 +662,7 @@ Page({
           content: '订单文档不存在或无权限访问。\n\n错误信息：' + (docErr?.errMsg || docErr?.message || JSON.stringify(docErr)) + '\n\n建议：1. 检查云数据库权限设置；2. 确认当前微信号是订单创建者；3. 临时将集合权限改为"所有用户可读写"测试。',
           showCancel: false
         });
-        return;
+        return false;
       }
     }
 
@@ -502,7 +694,7 @@ Page({
     // 构造提交数据（所有字段确保类型正确）
     const common = {
       companyId: String(f.companyId || ''),
-      styleNumber: String(f.styleNumber || '').trim(),
+      styleNumber: normalizeStyleNumber(f.styleNumber).value,
       items: items,
       totalQuantity: totalQuantity,
       companyUnitPrice: Number(f.companyUnitPrice || 0) || 0,
@@ -519,21 +711,31 @@ Page({
         const wdRes = await dbUtils.getAll(() => db.collection('work_details').where({ orderId, isRevoked: false }));
         const tickets = wdRes.data || [];
         if (tickets.length) {
-          const reported = {};
+          // 口径：每道工序都要把同样的件数各做一遍（详情页进度分母=订单数量），
+          // 所以"已报工下限"取各工序报工合计的最大值，不能跨工序求和
+          //（4 道工序各报 216 件是正常数据，求和得 864 会把合法编辑误判为超报）。
+          const perProcess = {};
           tickets.forEach(t => {
             const k = `${String(t.garment || '')}__${String((t.color || '').trim())}`;
-            reported[k] = (reported[k] || 0) + (Number(t.completedQuantity) || 0);
+            const p = String(t.processName || '');
+            if (!perProcess[k]) perProcess[k] = {};
+            perProcess[k][p] = (perProcess[k][p] || 0) + (Number(t.completedQuantity) || 0);
+          });
+          const reported = {};
+          Object.keys(perProcess).forEach(k => {
+            reported[k] = Math.max.apply(null, Object.values(perProcess[k]));
           });
           const newKeys = new Set(items.map(it => `${it.garment}__${it.color}`));
           const removedKeys = Object.keys(reported).filter(k => !newKeys.has(k));
           if (removedKeys.length) {
             wx.hideLoading();
             const names = removedKeys.map(k => k.split('__').join(' ')).join('、');
-            return wx.showModal({
+            wx.showModal({
               title: '无法保存',
               content: `以下产品/颜色已有报工记录，不能删除：${names}。\n如需调整请先到订单详情页处理工票。`,
               showCancel: false
             });
+            return false;
           }
           const shortRows = items.filter(it => {
             const k = `${it.garment}__${it.color}`;
@@ -541,22 +743,26 @@ Page({
           });
           if (shortRows.length) {
             wx.hideLoading();
-            const names = shortRows.map(it => `${it.garment} ${it.color}（已报工 ${reported[`${it.garment}__${it.color}`]} 件，新数量 ${it.quantity} 件不足）`).join('、');
-            return wx.showModal({ title: '无法保存', content: `明细数量不能低于已报工数：${names}。`, showCancel: false });
+            const names = shortRows.map(it => `${it.garment} ${it.color}（单工序最高已报工 ${reported[`${it.garment}__${it.color}`]} 件，新数量 ${it.quantity} 件不足）`).join('、');
+            wx.showModal({ title: '无法保存', content: `明细数量不能低于已报工数：${names}。`, showCancel: false });
+            return false;
           }
         }
         await dbUtils.updateWithVersion('production_orders', orderId, this.loadedVersion || 0, common);
+        dbUtils.notifyDataChanged('order');
         wx.hideLoading();
         wx.showToast({ title: '修改成功' });
         setTimeout(() => {
           wx.redirectTo({ url: `/pages/order-detail/order-detail?id=${orderId}` });
         }, 500);
+        return true;
       } else {
         // 新建模式：add
         const template = this.data.allTemplates.find(x => x._id === f.templateId);
         if (!template) {
           wx.hideLoading();
-          return toast('模板不存在，请重新选择');
+          toast('模板不存在，请重新选择');
+          return false;
         }
         const now = new Date();
         const addData = {
@@ -569,6 +775,9 @@ Page({
           _version: 0
         };
         const addRes = await db.collection('production_orders').add({ data: addData });
+        dbUtils.notifyDataChanged('order');
+        this._clearDraft(); // 已正式落库，草稿作废
+        this._draftHandled = true; // 标记已正式保存，阻止随后 redirectTo→onUnload 把已落库订单又存回草稿
 
         wx.hideLoading();
 
@@ -576,21 +785,111 @@ Page({
         setTimeout(() => {
           wx.redirectTo({ url: `/pages/order-detail/order-detail?id=${addRes._id}` });
         }, 500);
+        return true;
       }
     } catch (e) {
       try { wx.hideLoading(); } catch (hideErr) {}
 
       if (dbUtils.isConflict(e)) {
-        return wx.showModal({
+        wx.showModal({
           title: '保存冲突',
           content: '该生产单刚刚被其他管理员修改过。为避免覆盖他人改动，请返回订单列表重新进入编辑页。',
           showCancel: false
         });
+        return false;
       }
       this.showSaveError('生产单保存失败', e);
+      return false;
     }
   },
-  showSaveError(title, error) { console.error(title, error); wx.showModal({ title, content: String(error?.errMsg || error?.message || '未知错误，请检查云数据库集合和权限设置。').slice(0, 300), showCancel: false }); }
+  showSaveError(title, error) { console.error(title, error); wx.showModal({ title, content: String(error?.errMsg || error?.message || '未知错误，请检查云数据库集合和权限设置。').slice(0, 300), showCancel: false }); },
+
+  // ================= 款号查重 =================
+
+  // 款号输入框失焦：先自动校准，再用校准结果查重
+  onStyleNoBlur(e) {
+    const raw = e.detail.value;
+    const nr = normalizeStyleNumber(raw);
+    const patch = {
+      duplicateWarnings: [],
+      duplicateTotal: 0,
+      styleNoHint: nr.warnings.length ? nr.warnings[0] : ''
+    };
+    if (nr.value !== String(raw || '')) patch['form.styleNumber'] = nr.value;
+    this.setData(patch);
+    if (nr.changed) wx.showToast({ title: '已自动校准款号', icon: 'none' });
+    const excludeOrderId = this.data.isEdit ? this.data.orderId : null;
+    this.checkDuplicate(nr.value, false, excludeOrderId);
+  },
+
+  // 一键“校准”按钮：规范化当前款号，随后按结果重新查重
+  onNormalizeStyle() {
+    const raw = String(this.data.form.styleNumber || '');
+    const nr = normalizeStyleNumber(raw);
+    const patch = { styleNoHint: nr.warnings.length ? nr.warnings[0] : '' };
+    if (nr.value !== raw) patch['form.styleNumber'] = nr.value;
+    this.setData(patch);
+    if (nr.changed) {
+      wx.showToast({ title: nr.changes.length ? `已校准：${nr.changes.slice(0, 2).join('，')}` : '已校准款号', icon: 'none' });
+    } else if (!nr.warnings.length) {
+      wx.showToast({ title: '款号格式标准', icon: 'none' });
+    }
+    const excludeOrderId = this.data.isEdit ? this.data.orderId : null;
+    if (nr.value) this.checkDuplicate(nr.value, false, excludeOrderId);
+  },
+
+  // 手动查重按钮
+  onManualCheck() {
+    const styleNo = String(this.data.form.styleNumber || '').trim();
+    this.checkDuplicate(styleNo, true);
+  },
+
+  // 切换查重范围（月 ↔ 年）
+  toggleDuplicateRange() {
+    const next = this.data.duplicateRange === 'month' ? 'year' : 'month';
+    this.setData({ duplicateRange: next });
+    const styleNo = String(this.data.form.styleNumber || '').trim();
+    if (styleNo) {
+      const excludeOrderId = this.data.isEdit ? this.data.orderId : null;
+      this.checkDuplicate(styleNo, false, excludeOrderId);
+    }
+  },
+
+  // 查重核心逻辑
+  async checkDuplicate(styleNo, showModalOnMatch, excludeOrderId = null) {
+    if (!styleNo) { this.setData({ duplicateWarnings: [], duplicateTotal: 0 }); return false; }
+    try {
+      const results = await dbUtils.checkDuplicateStyleNo(
+        styleNo,
+        this.data.duplicateRange,
+        this.data.companies,
+        excludeOrderId
+      );
+      this.setData({ duplicateWarnings: results.slice(0, 3), duplicateTotal: results.length });
+      if (showModalOnMatch && results.length > 0) {
+        const lines = results.map(r => {
+          const date = dbUtils.formatDate(r.createdAt);
+          return `• ${r.styleNo}（${r.company}，${date}）相似度 ${Math.round(r.similarity * 100)}%`;
+        });
+        return new Promise(resolve => {
+          wx.showModal({
+            title: '发现相似款号',
+            content: `发现 ${results.length} 条相似款号：\n\n${lines.join('\n')}`,
+            confirmText: '继续添加',
+            cancelText: '取消',
+            success: res => {
+              if (res.confirm) resolve(false);  // 不阻塞，继续保存
+              else resolve(true);  // 用户取消，阻塞保存
+            }
+          });
+        });
+      }
+      return false;
+    } catch (e) {
+      console.warn('[checkDuplicate] 查重失败:', e);
+      return false; // 查重失败静默，不阻塞保存
+    }
+  }
 });
 
 function createItem() {

@@ -5,6 +5,7 @@ const { formatMoney } = require('../../utils/calc');
 Page({
   data: {
     order: null, processes: [], companyName: '未填写公司', loadNotice: '', itemRows: [], itemTotal: 0,
+    timeRecords: [],  // 计时记录列表
     loadError: false,  // 加载失败时展示重试入口，避免整页白屏
     workDetailsByColor: {},  // 按颜色分组的工票记录，用于删除前检查
     // 尺码编辑弹窗
@@ -52,14 +53,16 @@ Page({
       const db = app.globalData.db || wx.cloud.database();
       dbUtils.clearCache(`order_${this.id}`);
       dbUtils.clearCache(`details_${this.id}`);
-      const [orderResult, { companies }, detailsResult] = await Promise.all([
+      const [orderResult, { companies, workers: workerList }, detailsResult, timeRecordsRes] = await Promise.all([
         db.collection('production_orders').doc(this.id).get(),
         dbUtils.getMasterData(),
-        dbUtils.safeGet(() => dbUtils.getAll(() => db.collection('work_details').where({ orderId: this.id, isRevoked: false })))
+        dbUtils.safeGet(() => dbUtils.getAll(() => db.collection('work_details').where({ orderId: this.id, isRevoked: false }))),
+        dbUtils.safeGet(() => dbUtils.getAll(() => db.collection('time_records').where({ orderId: this.id })))
       ]);
 
       const order = orderResult?.data || orderResult;
       const details = detailsResult?.data || detailsResult || [];
+      const workerMap = Object.fromEntries(workerList.map(x => [x._id, x.name]));
 
       const totals = {}, sizeBreakdowns = {}, workDetailsByColor = {};
       details.forEach(x => {
@@ -82,13 +85,33 @@ Page({
       const itemTotal = itemRows.reduce((sum, item) => sum + item.quantity, 0);
       const notices = [];
 
+      // 处理计时记录
+      const timeData = (timeRecordsRes && timeRecordsRes.data) || [];
+      const timeRecords = timeData.map(x => ({
+        ...x,
+        workerName: workerMap[x.workerId] || '未知工人',
+        amount: Number(x.amount || 0),
+        formattedAmount: formatMoney(Number(x.amount || 0)),
+        formattedHourlyRate: formatMoney(Number(x.hourlyRate || 0))
+      }));
+
       if (detailsResult?.error) notices.push(`工票明细读取失败：${dbUtils.errorMessage(detailsResult.error)}。请确认已创建 work_details 集合。`);
 
       this.setData({
         order: { ...order, totalQuantity: itemTotal || Number(order.totalQuantity || 0), createDateText: dbUtils.formatDate(order.createDate), companyUnitPriceText: formatMoney(order.companyUnitPrice) },
         companyName: (companies.find(x => x._id === order.companyId) || {}).name || '未填写公司',
-        processes: (order.templateSnapshot || []).map((name, idx) => ({ key: name + '_' + idx, name, assigned: totals[name] || 0, percent: itemTotal || order.totalQuantity ? Math.min(100, Math.round((totals[name] || 0) / (itemTotal || order.totalQuantity) * 100)) : 0, sizeBreakdown: sizeBreakdowns[name] || null, sizeBreakdownList: Object.entries(sizeBreakdowns[name] || {}).map(([nm, q]) => ({ name: nm, qty: q })) })),
-        itemRows, itemTotal, workDetailsByColor, loadNotice: notices.join('\n'), loadError: false
+        processes: (order.templateSnapshot || []).map((proc, idx) => {
+          const name = typeof proc === 'string' ? proc : (proc.name || proc.processName || '未知工序');
+          return {
+            key: name + '_' + idx,
+            name,
+            assigned: totals[name] || 0,
+            percent: itemTotal || order.totalQuantity ? Math.min(100, Math.round((totals[name] || 0) / (itemTotal || order.totalQuantity) * 100)) : 0,
+            sizeBreakdown: sizeBreakdowns[name] || null,
+            sizeBreakdownList: Object.entries(sizeBreakdowns[name] || {}).map(([nm, q]) => ({ name: nm, qty: q }))
+          };
+        }),
+        itemRows, itemTotal, workDetailsByColor, timeRecords, loadNotice: notices.join('\n'), loadError: false
       });
 
       // 记录加载时的版本号，供写入时做乐观锁校验
@@ -106,6 +129,7 @@ Page({
       const result = await dbUtils.updateWithVersion('production_orders', this.id, this.loadedVersion, change);
       this.loadedVersion = result._version;
       dbUtils.clearCache(`order_${this.id}`);
+      dbUtils.notifyDataChanged('order');
       return result;
     } catch (error) {
       console.error('更新失败:', error);
@@ -356,6 +380,21 @@ Page({
       return;
     }
 
+    // 计时记录检查：订单详情页删除是"只删订单文档"，不级联清理计时记录
+    // （time_records / misc_fees 镜像会残留，且汇总时计时工资不校验订单存在，
+    // 会变成已删订单的幽灵工资）。报表页的删除入口有级联清理，这里与其口径对齐：
+    // 有计时记录时拦截，引导先删计时，与上方计件工票拦截同款交互。
+    const timeRecords = this.data.timeRecords || [];
+    if (timeRecords.length > 0) {
+      const timeNames = [...new Set(timeRecords.map(r => r.workerName))].join('、');
+      wx.showModal({
+        title: '无法删除',
+        content: `该生产单还有 ${timeRecords.length} 条计时记录（工人：${timeNames}），无法删除。\n\n请先到对应工序删除计时记录后，再删除生产单。`,
+        showCancel: false
+      });
+      return;
+    }
+
     wx.showModal({
       title: '确认删除生产单',
       content: `确定删除生产单「${this.data.order.styleNumber}」吗？\n\n删除后不可恢复，该生产单的所有数据将被清除。`,
@@ -369,8 +408,9 @@ Page({
           // 使用数据库工具类删除，带乐观锁
           await dbUtils.deleteDocumentWithLock('production_orders', this.id, this.loadedVersion);
 
-          // 清除缓存
+          // 清除缓存并通知刷新（首页订单列表 + 汇总报表）
           dbUtils.clearCache(`order_${this.id}`);
+          dbUtils.notifyDataChanged('order');
 
           wx.showToast({ title: '已删除' });
           setTimeout(() => {

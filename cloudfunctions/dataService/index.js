@@ -20,7 +20,8 @@ function isAdmin() {
 // 允许操作的集合白名单，防止任意集合读写
 const ALLOWED_COLLECTIONS = [
   'production_orders', 'work_details', 'companies', 'workers',
-  'template_library', 'misc_fees', 'monthly_notes', 'revoke_logs'
+  'template_library', 'misc_fees', 'monthly_notes', 'revoke_logs',
+  'time_records', 'worker_allowances', 'allowance_presets'
 ];
 
 // 与客户端 sanitizePatch 一致：剔除系统字段
@@ -62,7 +63,11 @@ exports.main = async (event) => {
     if (Number(current._version || 0) !== expected) return conflict();
 
     const data = { ...sanitizePatch(patch), _version: _.inc(1), updatedAt: db.serverDate() };
-    const upd = await db.collection(collection).where({ _id: docId, _version: expected }).update({ data });
+    // 老记录可能没有 _version 字段：版本检查已在上面 doc().get 完成，此时按 _id 更新即可，
+    // inc 会把缺失的 _version 补成 1；若仍带 _version:0 条件会匹配不到、永久冲突
+    const versionMissing = current._version === undefined || current._version === null;
+    const updateCond = (versionMissing && expected === 0) ? { _id: docId } : { _id: docId, _version: expected };
+    const upd = await db.collection(collection).where(updateCond).update({ data });
     if (!upd.stats || upd.stats.updated === 0) return conflict();
 
     const newVersion = Number(current._version || 0) + 1;
@@ -85,7 +90,9 @@ exports.main = async (event) => {
     if (!current) return { handled: true, success: false, code: 'NOT_FOUND', message: '文档不存在' };
     if (Number(current._version || 0) !== expected) return conflict();
 
-    const del = await db.collection(collection).where({ _id: docId, _version: expected }).remove();
+    const versionMissingDel = current._version === undefined || current._version === null;
+    const delCond = (versionMissingDel && expected === 0) ? { _id: docId } : { _id: docId, _version: expected };
+    const del = await db.collection(collection).where(delCond).remove();
     if (!del.stats || del.stats.removed === 0) return conflict();
     return { handled: true, success: true, removed: del.stats.removed };
   }

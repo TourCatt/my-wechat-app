@@ -80,7 +80,7 @@ function resolveTotalQty(data) {
   return null;
 }
 
-// ================== 三条校验规则 ==================
+// ================== 四条校验规则 ==================
 
 // ① 数量平衡：全局"各尺码合计 vs 总数"；另做组内 total 与分项和的防御性核对
 // （total 由 ocr-extract.js 三处维护点计算，正常恒等于分项和，失守时兜底报警；
@@ -134,10 +134,21 @@ function checkContinuity(g, errors) {
   }
 }
 
-// ③ 异常值：单一尺码占该组合计比例超阈值（分母用组内合计而非全局总数，多色场景语义更准）
+// ③ 异常值：单一尺码占该组合计比例超阈值（分母用组内合计而非全局总数，多色场景语义更准）。
+//    单尺码组没有占比参照，但单码数量 ≥1000 几乎都是款号/编号被误配成"尺码=数量"
+//    （B0823-20 真机：款号 L2197 被拆成 L=2197 件），必须警示
 function checkOutlier(g, ratio, errors) {
   const entries = (g.entries || []).filter(e => Number(e && e.qty) > 0);
-  if (entries.length < 2) return;
+  if (!entries.length) return;
+  if (entries.length === 1) {
+    if (Number(entries[0].qty) >= 1000) {
+      errors.push({
+        type: 'outlier', level: 'warn', groupKey: g.key || '', groupName: g.name || '',
+        message: `数量异常：${groupLabel(g)}只有 ${entries[0].name}=${entries[0].qty} 一项且数量过大，疑似款号/编号被误配，请核对`
+      });
+    }
+    return;
+  }
   const sum = entries.reduce((s, e) => s + Number(e.qty), 0);
   entries.forEach(e => {
     const share = Number(e.qty) / sum;
@@ -165,6 +176,23 @@ function checkSuspiciousTexts(blocks, errors) {
   });
 }
 
+// ④ 推算值提示：由"汇总 − 已配合计"自动推导的末码数量（页面上带 ＊ 标记）必须人工核对。
+//    推算会让"数量平衡"恒成立——若单据上的汇总数字本身误识（如 1000 读成 1600），
+//    推算值会带着绿灯蒙混过关。此规则保证推算值永远出现在校验卡片上，由二次确认兜底。
+//    注意：只提示不拦截（推算大多数时候是对的），用户点"继续提取"即可放行
+function checkInferred(groups, errors) {
+  (groups || []).forEach(g => {
+    (g.entries || []).forEach(e => {
+      if (e && e.inferred && Number(e.qty) > 0) {
+        errors.push({
+          type: 'inferred', level: 'warn', groupKey: g.key || '', groupName: g.name || '',
+          message: `推算值请核对：${groupLabel(g)}「${e.name}=${e.qty}」由汇总减已配推算(＊)，若汇总数字本身有误则此值有误`
+        });
+      }
+    });
+  });
+}
+
 // ================== 入口 ==================
 // data：页面数据快照（多余字段自动忽略），直接传 this.data 即可
 //   - colorGroups: [{ key, name, entries:[{name, qty}], total, ... }]
@@ -187,6 +215,7 @@ function validateOcrResult(data, options) {
     checkOutlier(g, outlierRatio, errors);
   });
   checkSuspiciousTexts(data && data.blocks, errors);
+  checkInferred(groups, errors);
 
   const hasData = balanceInfo.pairedCount > 0 || totalQty !== null || errors.length > 0;
   let summary;
@@ -202,7 +231,8 @@ function validateOcrResult(data, options) {
     ok: errors.length === 0,
     hasData: hasData,
     errorCount: errors.length,
-    errors: errors,
+    // _k 供 wxml 的 wx:key 使用（errors 项无唯一字段，wx:key 引用不到会触发 [object Object] 告警）
+    errors: errors.map((e, i) => ({ ...e, _k: i })),
     summary: summary
   };
 }

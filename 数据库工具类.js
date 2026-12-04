@@ -26,6 +26,50 @@ function formatDate(value) {
   return Number.isNaN(d.getTime()) ? '' : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+/**
+ * 标准化款号：去除空格（半角+全角）、保留字母数字中文、转小写
+ * @param {string} str - 原始款号
+ * @returns {string} 标准化后的款号
+ */
+function normalizeStyleNo(str) {
+  return String(str || '')
+    .replace(/[\s\u3000]/g, '')           // 去空格（半角+全角）
+    .replace(/[^\w\u4e00-\u9fa5]/g, '')   // 只保留字母、数字、下划线、中文
+    .replace(/_/g, '')                     // 再去掉下划线（\w 包含下划线）
+    .toLowerCase();
+}
+
+/**
+ * 计算两个字符串的编辑距离（Levenshtein distance）
+ * @param {string} a
+ * @param {string} b
+ * @returns {number} 编辑距离
+ */
+function levenshteinDistance(a, b) {
+  const s1 = String(a || ''), s2 = String(b || '');
+  const m = s1.length, n = s2.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  // 使用两行优化，空间复杂度 O(min(m,n))
+  if (m < n) return levenshteinDistance(s2, s1);
+  let prev = new Array(n + 1);
+  let curr = new Array(n + 1);
+  for (let j = 0; j <= n; j++) prev[j] = j;
+  for (let i = 1; i <= m; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const cost = s1[i - 1] === s2[j - 1] ? 0 : 1;
+      curr[j] = Math.min(
+        prev[j] + 1,        // 删除
+        curr[j - 1] + 1,    // 插入
+        prev[j - 1] + cost  // 替换
+      );
+    }
+    [prev, curr] = [curr, prev];
+  }
+  return prev[n];
+}
+
 // 小程序端 get() 单次上限为 20 条（100 是云函数端的限额）：
 // limit(100) 会被钳制为 20，若按 100 判断翻页结束会永远提前退出、静默丢数据。
 const CLIENT_PAGE_SIZE = 20;
@@ -77,11 +121,128 @@ function getMemCache(key, maxAgeMs = 60 * 1000) {
   const c = _memCache[key];
   return c && Date.now() - c.ts <= maxAgeMs ? c.data : null;
 }
+function clearMemCache(key) {
+  delete _memCache[key];
+}
+// 按前缀批量清除内存缓存（汇总/杂项缓存键带月份，如 tab_summary_2026-09）
+function clearMemCacheByPrefix(prefix) {
+  Object.keys(_memCache).forEach(k => { if (k.indexOf(prefix) === 0) delete _memCache[k]; });
+}
+
+/**
+ * 数据写操作成功后统一调用：使关联内存缓存失效，并设置刷新标志。
+ * 组件 pageLifetimes.show（reports-page 已内置）与宿主 onShow（home0 已内置）
+ * 读到标志后会强制（绕过缓存与节流）重新加载，保证"编辑/退出返回即看到最新数据"。
+ * @param {'order'|'work'|'master'} scope - 变更范围：
+ *   order 工单增删改 / work 报工·计时·杂费·撤销 / master 公司·工人·模板
+ */
+function notifyDataChanged(scope) {
+  try {
+    // 首页订单列表：工单变更、报工（进度/状态）、基础资料（公司名 join）都可能受影响
+    clearMemCache('tab_home');
+    // 汇总/杂项缓存按月份分键：按前缀清除所有月份，避免漏清
+    clearMemCacheByPrefix('tab_summary_');
+    clearMemCacheByPrefix('tab_misc_');
+    // AI 工作台的问答上下文快照（ai_ctx_*）：报工/冲正/改单后必须失效，
+    // 否则 60s TTL 内模型仍在用旧快照回答"刚录的工票查不到"
+    clearMemCacheByPrefix('ai_ctx_');
+    if (scope === 'master') clearMemCache('tab_master');
+
+    wx.setStorageSync('needRefreshOrderList', true);
+    wx.setStorageSync('needRefreshSummary', true);
+    if (scope === 'master') wx.setStorageSync('needRefreshMaster', true);
+  } catch (e) { /* 缓存/标志写入失败不影响已落库的数据 */ }
+}
 
 const _sleep = (ms) => new Promise(r => setTimeout(r, ms));
 function _currentMonth() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+/**
+ * 查重款号
+ * @param {string} styleNo - 当前输入的款号
+ * @param {string} range - 'month' 或 'year'
+ * @param {Array} companies - 公司列表（用于解析 companyId 为公司名），需包含 _id 和 name
+ * @param {string} [excludeOrderId] - 排除的生产单ID（编辑已有单据时排除自身）
+ * @returns {Promise<Array>} 相似款号列表 [{styleNo, company, createdAt, similarity}]
+ */
+async function checkDuplicateStyleNo(styleNo, range, companies = [], excludeOrderId) {
+  const input = normalizeStyleNo(styleNo);
+  if (!input) return [];
+  const db = getDb();
+  const now = new Date();
+  const year = String(now.getFullYear());
+  const currentMonth = _currentMonth();
+
+  // 构建查询条件
+  const _ = db.command;
+  const condition = {};
+  if (range === 'month') {
+    condition.month = currentMonth;
+  } else {
+    // 全年范围：优先 RegExp，部分云环境不支持时回退客户端过滤
+    try {
+      condition.month = new RegExp('^' + year + '-');
+    } catch (e) {
+      // 无过滤，客户端处理
+    }
+  }
+  if (excludeOrderId) {
+    condition._id = _.neq(excludeOrderId);
+  }
+  const query = db.collection('production_orders').where(condition);
+
+  const result = await getAll(() => query);
+  let orders = result.data || [];
+
+  // 如果 RegExp 查询没生效（返回空或全部），客户端按年过滤
+  if (range === 'year') {
+    const yearPrefix = year + '-';
+    orders = orders.filter(o => String(o.month || '').startsWith(yearPrefix));
+  }
+
+  // 构建公司名映射
+  const companyMap = {};
+  (companies || []).forEach(c => { if (c._id) companyMap[c._id] = c.name || '未知公司'; });
+
+  // 逐个比对
+  const matches = [];
+  orders.forEach(o => {
+    const dbNorm = normalizeStyleNo(o.styleNumber || '');
+    if (!dbNorm) return;
+    if (dbNorm === input) {
+      const createdAt = formatDate(o.createDate || o.createdAt || '');
+      matches.push({
+        styleNo: o.styleNumber || '',
+        company: companyMap[o.companyId] || '未知公司',
+        createdAt,
+        similarity: 1.0
+      });
+    } else {
+      const dist = levenshteinDistance(input, dbNorm);
+      const maxLen = Math.max(input.length, dbNorm.length);
+      const similarity = maxLen === 0 ? 1.0 : 1 - dist / maxLen;
+      if (similarity >= 0.9) {
+        const createdAt = formatDate(o.createDate || o.createdAt || '');
+        matches.push({
+          styleNo: o.styleNumber || '',
+          company: companyMap[o.companyId] || '未知公司',
+          createdAt,
+          similarity: Math.round(similarity * 100) / 100
+        });
+      }
+    }
+  });
+
+  // 按相似度降序、创建日期降序排列
+  matches.sort((a, b) => {
+    if (b.similarity !== a.similarity) return b.similarity - a.similarity;
+    return new Date(b.createdAt) - new Date(a.createdAt);
+  });
+
+  return matches;
 }
 
 // 启动预热：错峰预取"汇总报表"和"基础资料"两个 Tab 的数据写入内存缓存。
@@ -300,14 +461,17 @@ async function syncWorkerSizeDetailsByOrderConfig(orderId, color, newOrderSizeCo
       return p.r._id;
     } catch (err) {
       console.warn(`[syncWorkerSizeDetails] 工人记录 ${p.r._id} 更新失败:`, err);
-      return null;
+      // 失败必须返回 false 与"无变化(null)"区分：任务内部已 catch、永不 reject，
+      // 若也返回 null，下面的 failed 统计恒为 0，调用方的"部分未同步请重试"提示永不触发
+      return false;
     }
   });
 
-  // 使用 allSettled 确保单条失败不阻断整体
+  // 使用 allSettled 确保单条失败不阻断整体。
+  // 任务返回值约定：成功=_id（真值）、无变化=null、失败=false
   const results = await Promise.allSettled(updateTasks);
-  const updated = results.filter(res => res.status === 'fulfilled' && res.value !== null).length;
-  const failed = results.filter(res => res.status !== 'fulfilled').length;
+  const updated = results.filter(res => res.status === 'fulfilled' && res.value).length;
+  const failed = results.filter(res => res.status === 'rejected' || res.value === false).length;
   return { updated, failed };
 }
 
@@ -339,6 +503,9 @@ module.exports = {
   sanitizePatch,
   errorMessage,
   formatDate,
+  normalizeStyleNo,
+  levenshteinDistance,
+  checkDuplicateStyleNo,
   getAll,
   safeGet,
   isConflict,
@@ -348,6 +515,9 @@ module.exports = {
   clearCache,
   setMemCache,
   getMemCache,
+  clearMemCache,
+  clearMemCacheByPrefix,
+  notifyDataChanged,
   prefetchTabData,
   getMasterData,
   syncWorkerSizeDetailsByOrderConfig

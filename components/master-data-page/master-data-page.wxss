@@ -42,10 +42,10 @@
 }
 .tab-indicator.ready{opacity:1}
 .tab{flex:1;text-align:center;color:#666;padding:16rpx 0;border-radius:16rpx;position:relative;z-index:2;transition:color .25s ease,background .25s ease}
-.tab text{display:block;font-size:30rpx;font-weight:500;transition:font-weight .1s,color .25s ease}
-.tab label{display:block;font-size:26rpx;margin-top:6rpx;transition:color .25s ease}
+.tab .tab-text{display:block;font-size:30rpx;font-weight:500;transition:font-weight .1s,color .25s ease}
+.tab .tab-count{display:block;font-size:26rpx;margin-top:6rpx;transition:color .25s ease}
 .tab.active{background:#FDF3EB;color:#B85C19}
-.tab.active text{font-weight:600;color:#B85C19}
+.tab.active .tab-text{font-weight:600;color:#B85C19}
 
 .toolbar{display:flex;justify-content:space-between;align-items:center;margin:0 4rpx 18rpx}
 .toolbar .section-title{margin:0}
@@ -54,21 +54,29 @@
 /* ===== 列表项 ===== */
 .item{display:flex;align-items:center;padding:24rpx 32rpx;margin-bottom:20rpx;position:relative;overflow:hidden;transition:transform 0.15s ease,opacity 0.15s ease;border:none}
 .item-hover{opacity:0.85;transform:scale(0.98)}
-.item-icon{width:74rpx;height:74rpx;border-radius:22rpx;text-align:center;line-height:74rpx;font-weight:700;margin-right:18rpx;flex-shrink:0}
+.item-icon{width:64rpx;height:64rpx;border-radius:20rpx;text-align:center;line-height:64rpx;font-weight:700;margin-right:10rpx;flex-shrink:0}
 .company-icon{color:#B85C19;background:#FDF3EB;font-size:30rpx}
 .worker-icon{color:#B85C19;background:#FDF3EB;font-size:28rpx}
 .template-icon{color:#B85C19;background:#FDF3EB;font-size:28rpx}
 
 .item-main{flex:1;min-width:0}
-.item-title{font-size:28rpx;font-weight:600;color:#5D4037}
-.item-sub{font-size:26rpx;color:#666666;margin-top:8rpx}
+.item-title{font-size:28rpx;font-weight:600;color:#5D4037;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item-sub{font-size:26rpx;color:#666666;margin-top:8rpx;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
-.process-tags{display:flex;gap:8rpx;flex-wrap:wrap;margin-top:12rpx}
-.process-tags text{font-size:26rpx;color:#B85C19;background:#FDF3EB;border-radius:14rpx;padding:6rpx 14rpx}
+/* ===== 工序模板卡片：上下布局（顶部名称+操作，下方工序标签） ===== */
+.template-card{display:flex;flex-direction:column;padding:24rpx 32rpx;margin-bottom:20rpx}
+.template-card-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:16rpx}
+.template-name{font-size:30rpx;font-weight:600;color:#5D4037;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.template-card-actions{display:flex;align-items:center;flex-shrink:0;margin-left:16rpx}
+.template-card-actions .edit-btn{margin:0}
+.template-card-actions .del-btn{margin-left:8rpx}
 
-.edit-btn{font-size:28rpx;color:#B85C19;background:#FDF3EB;border-radius:12rpx;margin:0 0 0 16rpx;padding:0 20rpx;line-height:64rpx;height:64rpx;flex-shrink:0;border:none;transition:transform .15s cubic-bezier(.4,0,.2,1),background-color .15s ease}
-.edit-btn:active{transform:scale(0.96);background:var(--primary-hover)}
-.del-btn{width:64rpx;height:64rpx;display:flex;align-items:center;justify-content:center;font-size:32rpx;color:#E05252;border-radius:12rpx;margin-left:12rpx;flex-shrink:0;transition:transform .15s ease,background-color .15s ease}
+.process-tags{display:flex;gap:8rpx;flex-wrap:wrap;margin-top:0}
+.process-tags .process-tag{font-size:26rpx;color:#B85C19;background:#FDF3EB;border-radius:14rpx;padding:6rpx 14rpx}
+
+.edit-btn{font-size:26rpx;color:#B85C19;background:#FDF3EB;border-radius:12rpx;margin:0 0 0 8rpx;padding:0;width:64rpx;height:64rpx;display:flex;align-items:center;justify-content:center;flex-shrink:0;box-sizing:border-box;transition:transform .15s cubic-bezier(.4,0,.2,1),background-color .15s ease}
+.edit-btn-hover{transform:scale(0.96);background:var(--primary-hover)}
+.del-btn{width:64rpx;height:64rpx;display:flex;align-items:center;justify-content:center;font-size:32rpx;color:#E05252;border-radius:12rpx;margin-left:8rpx;flex-shrink:0;transition:transform .15s ease,background-color .15s ease}
 .del-btn:active{background:#FFF1F1;transform:scale(0.9)}
 
 /* ===== 弹窗（屏幕居中 + 缩放弹出） ===== */
@@ -129,3 +137,21 @@
 .process-edit-tags{display:flex;flex-wrap:wrap;gap:12rpx;margin-top:16rpx}
 .edit-tag{display:flex;align-items:center;gap:12rpx;background:#FDF3EB;color:#B85C19;border-radius:16rpx;padding:12rpx 14rpx 12rpx 18rpx;font-size:28rpx}
 .remove{font-size:34rpx;line-height:24rpx;color:#B85C19;padding:10rpx 14rpx;margin-right:-8rpx}
+
+/* ===== 工序编辑块（支持计件/计时切换） ===== */
+.edit-tag-block{background:#FDF3EB;border-radius:16rpx;padding:14rpx 16rpx;width:100%;box-sizing:border-box;margin-bottom:8rpx}
+.edit-tag-row{display:flex;justify-content:space-between;align-items:center}
+.edit-tag-name{font-size:28rpx;font-weight:600;color:#5D4037}
+.edit-tag-type-row{display:flex;gap:8rpx;margin-top:8rpx}
+.type-switch{padding:4rpx 16rpx;border-radius:10rpx;font-size:26rpx;color:#666666;background:#fff;border:1rpx solid #EFE5DB;transition:all .2s}
+.type-switch.active{color:#fff;background:#E8833A;border-color:#E8833A}
+.time-badge{font-size:20rpx;color:#fff;background:#E8833A;border-radius:8rpx;padding:2rpx 8rpx;margin-left:6rpx;vertical-align:middle}
+
+/* ── 设置菜单弹窗（⚙）：撤销记录入口 ── */
+.settings-modal{ width: 560rpx; padding-bottom: 26rpx; }
+.settings-item{ display:flex; align-items:center; gap:16rpx; padding:26rpx 22rpx; border-radius:16rpx; background:#FDF8F3; }
+.settings-item-icon{ font-size:34rpx; }
+.settings-item-main{ flex:1; min-width:0; }
+.settings-item-title{ font-size:29rpx; font-weight:600; color:#3B2E2A; }
+.settings-item-desc{ font-size:22rpx; color:#B9A9A0; margin-top:6rpx; }
+.settings-item-arrow{ font-size:36rpx; color:#D5C6BD; }

@@ -1,0 +1,9 @@
+{
+  "name": "fixVersion",
+  "version": "1.0.0",
+  "description": "临时云函数：批量为缺失 _version 字段的老数据补上 _version: 0",
+  "main": "index.js",
+  "dependencies": {
+    "wx-server-sdk": "~2.6.3"
+  }
+}

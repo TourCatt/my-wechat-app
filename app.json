@@ -6,7 +6,10 @@
     "pages/order-edit/order-edit",
     "pages/ocr-extract/ocr-extract",
     "pages/order-detail/order-detail",
-    "pages/process-detail/process-detail"
+    "pages/process-detail/process-detail",
+    "pages/revoke-logs/revoke-logs",
+    "pages/print-guide/print-guide",
+    "pages/ai-hub/ai-hub"
   ],
   "window": {
     "navigationBarTitleText": "生产管理",
@@ -24,6 +27,7 @@
     "list": [
       { "pagePath": "pages/home0/home0", "text": "生产单" },
       { "pagePath": "pages/home1/home1", "text": "汇总报表" },
+      { "pagePath": "pages/ai-hub/ai-hub", "text": "AI" },
       { "pagePath": "pages/home2/home2", "text": "基础资料" }
     ]
   },

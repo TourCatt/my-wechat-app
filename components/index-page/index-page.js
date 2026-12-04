@@ -60,7 +60,15 @@ Component({
     searchScope: 'month', // 'month' 当月 | 'all' 全局
     searchStatus: 'all', // 'all' | '进行中' | '已完成'
     searchActive: false,
-    refreshing: false
+    refreshing: false,
+
+    // 款号查重
+    showDupCheck: false,
+    dupCheckResults: [],
+    dupCheckTotal: 0,
+    dupCheckRange: 'month',
+    dupCheckLoading: false,
+    dupCheckCheckedOnce: false
   },
   lifetimes: {
     attached() {
@@ -72,6 +80,21 @@ Component({
     },
     detached() {
       if (this._searchTimer) clearTimeout(this._searchTimer);
+    }
+  },
+  pageLifetimes: {
+    // 所在页面显示（含从编辑/详情页 navigateBack 返回、switchTab）时：
+    // 有"订单数据已变更"标志就强制刷新，绕开内存缓存与节流，保证返回即看到最新工单
+    show() {
+      // 仅当本组件是当前可见 Tab 时才消费标志，避免在其他宿主页面里隐藏时提前消费
+      if (!this.properties.active) return;
+      try {
+        if (wx.getStorageSync('needRefreshOrderList')) {
+          wx.removeStorageSync('needRefreshOrderList');
+          // 强制兜底：宿主 onShow 已触发加载则 single-flight 复用；宿主漏刷则由此强制重拉
+          this.load(true);
+        }
+      } catch (e) { /* 存储异常不阻断展示 */ }
     }
   },
   observers: {
@@ -149,7 +172,14 @@ Component({
       this.setData({ grouped });
     },
 
-    async load(force = false) {
+    // single-flight：返回页面瞬间宿主 onShow 与组件 show 会连续触发加载，
+    // 复用同一个进行中的请求，保证只发一次网络（强制语义以本次 force 为准）
+    load(force = false) {
+      if (this._loadPromise) return this._loadPromise;
+      this._loadPromise = this._doLoad(force).finally(() => { this._loadPromise = null; });
+      return this._loadPromise;
+    },
+    async _doLoad(force = false) {
       // 命中新鲜缓存（启动预取 / 上次加载回写）直接渲染，不发网络请求，
       // 消除切回本 Tab 时的等待
       const cached = dbUtils.getMemCache('tab_home');
@@ -289,13 +319,43 @@ Component({
         groupMap.get(key).orders.push(o);
       });
 
-      const grouped = Array.from(groupMap.values()).map(g => ({
-        ...g,
-        styleCount:   g.orders.length,
-        totalQty:     g.orders.reduce((s, o) => s + (Number(o.totalQuantity) || 0), 0),
-        runningCount: g.orders.filter(o => o.status === '进行中').length,
-        doneCount:    g.orders.filter(o => o.status === '已完成').length
-      }));
+      const grouped = Array.from(groupMap.values()).map(g => {
+        // 组内按创建时间倒序（与卡片日期展示一致）；再按月分段：
+        // 全局搜索/跨月浏览时公司组内插"月份分隔条"，单月视图不加避免噪音。
+        // 注意：克隆后再标注，绝不写回 _allOrders 的原对象（否则上轮筛选的标注会残留到下轮）
+        const orders = g.orders.slice().sort((a, b) => {
+          const ta = new Date(a.createDate).getTime() || 0;
+          const tb = new Date(b.createDate).getTime() || 0;
+          return tb - ta;
+        }).map(o => ({ ...o }));
+        const monthStat = new Map();
+        orders.forEach(o => {
+          const mk = o.monthKey || '';
+          if (!monthStat.has(mk)) monthStat.set(mk, { count: 0, qty: 0 });
+          const st = monthStat.get(mk);
+          st.count += 1;
+          st.qty += Number(o.totalQuantity) || 0;
+        });
+        if (monthStat.size > 1) {
+          const seen = new Set();
+          orders.forEach(o => {
+            const mk = o.monthKey || '';
+            if (seen.has(mk)) return;
+            seen.add(mk);
+            const st = monthStat.get(mk);
+            const label = mk ? `${mk.slice(0, 4)}年${parseInt(mk.slice(5, 7), 10)}月` : '无日期';
+            o.monthHeader = `${label} · ${st.count} 款 / ${st.qty} 件`;
+          });
+        }
+        return {
+          ...g,
+          orders,
+          styleCount:   orders.length,
+          totalQty:     orders.reduce((s, o) => s + (Number(o.totalQuantity) || 0), 0),
+          runningCount: orders.filter(o => o.status === '进行中').length,
+          doneCount:    orders.filter(o => o.status === '已完成').length
+        };
+      });
 
       this.setData({ grouped, companyFilter, stats, searchActive: active });
     },
@@ -306,6 +366,100 @@ Component({
 
     openOrder(e) {
       wx.navigateTo({ url: `/pages/order-detail/order-detail?id=${e.currentTarget.dataset.id}` });
+    },
+
+    // ================= 款号查重 =================
+
+    openDupCheck() {
+      this.setData({ showDupCheck: true, dupCheckResults: [], dupCheckTotal: 0, dupCheckLoading: false, dupCheckCheckedOnce: false });
+    },
+
+    closeDupCheck() {
+      this.setData({ showDupCheck: false, dupCheckResults: [], dupCheckTotal: 0, dupCheckLoading: false });
+    },
+
+    toggleDupRange() {
+      const next = this.data.dupCheckRange === 'month' ? 'year' : 'month';
+      this.setData({ dupCheckRange: next });
+    },
+
+    async doDupCheck() {
+      if (this.data.dupCheckLoading) return;
+      this.setData({ dupCheckLoading: true, dupCheckResults: [], dupCheckTotal: 0 });
+      try {
+        const db = app.globalData.db || wx.cloud.database();
+        const range = this.data.dupCheckRange;
+        let query = db.collection('production_orders');
+        if (range === 'month') {
+          // 跟随顶部月份选择器所选月份（而非自然月）：用户切到 9 月查重时，
+          // 查的就是 9 月，所见即所查。activeMonth 异常缺失时兜底当前自然月。
+          const d = new Date();
+          const fallback = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+          const month = this.data.activeMonth || fallback;
+          query = query.where({ month });
+        }
+        const result = await dbUtils.getAll(() => query);
+        const orders = result.data || [];
+
+        const { companies } = await dbUtils.getMasterData();
+        const companyMap = {};
+        (companies || []).forEach(function(c) { if (c._id) companyMap[c._id] = c.name || '未知公司'; });
+
+        // 按标准化款号聚类（Levenshtein 相似度 >= 90%）
+        const clusters = [];
+        for (let i = 0; i < orders.length; i++) {
+          const norm = dbUtils.normalizeStyleNo(orders[i].styleNumber || '');
+          if (!norm) continue;
+          let matched = false;
+          for (let j = 0; j < clusters.length; j++) {
+            const dist = dbUtils.levenshteinDistance(norm, clusters[j].norm);
+            const maxLen = Math.max(norm.length, clusters[j].norm.length);
+            const sim = maxLen === 0 ? 1.0 : 1 - dist / maxLen;
+            if (sim >= 0.9) {
+              clusters[j].members.push(orders[i]);
+              matched = true;
+              break;
+            }
+          }
+          if (!matched) {
+            clusters.push({ norm: norm, members: [orders[i]] });
+          }
+        }
+
+        const dupes = clusters
+          .filter(function(c) { return c.members.length >= 2; })
+          .map(function(c) {
+            return {
+              styleNo: c.members[0].styleNumber || '',
+              count: c.members.length,
+              orders: c.members.map(function(o, i) {
+                return {
+                  _k: i,
+                  _id: o._id,
+                  company: companyMap[o.companyId] || '未知公司',
+                  date: dbUtils.formatDate(o.createDate || o.createdAt || '')
+                };
+              })
+            };
+          })
+          .sort(function(a, b) { return b.count - a.count; });
+
+        this.setData({ dupCheckResults: dupes, dupCheckTotal: dupes.length, dupCheckCheckedOnce: true });
+      } catch (e) {
+        console.warn('[doDupCheck] 批量查重失败:', e);
+      } finally {
+        this.setData({ dupCheckLoading: false });
+      }
+    },
+
+    dupStopProp() {},
+
+    // 查重结果点击：保留弹窗与结果，直接打开该工单的编辑页；
+    // 返回后弹窗仍在、结果不丢，无需重新查重（页面数据刷新走 needRefresh 标志，不影响弹窗）
+    openDupOrder(e) {
+      const id = e.currentTarget.dataset.id;
+      if (!id) return;
+      wx.navigateTo({ url: `/pages/order-edit/order-edit?id=${id}` });
     },
 
     // ── 状态 Tab 点击：直接联动筛选下方列表（非弹窗） ──
