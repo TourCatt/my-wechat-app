@@ -559,8 +559,22 @@ Component({
           grandTotalText: formatMoney(grandTotal)
         };
       });
+      // 顶部横幅"本月公司应收合计"必须与各家"公司总计"同口径（工序应收 + 杂费）。
+      // _applySummaryResult 只累加服务端返回的 totalReceivable（纯工序应收），
+      // 而杂费是随后异步到达的：若这里不重算，横幅会永远停在不含杂费的旧值，
+      // 与本页"公司总计"、Excel/PDF 导出的口径（均含杂费）不一致。
+      // 只更新 formattedReceivable（横幅实际绑定的展示值），不动 totalReceivable：
+      // 后者是"上次纯工序应收"的比较基准，_applySummaryResult 里
+      // numbersChanged 依赖它判断是否弹跳；若一并改含杂费值，每次刷新都会被判为
+      // "数字变了"而空弹一次。grandTotal 已由上面的 accAdd 保证是有限数值，
+      // 无杂费公司为 0，横幅不会出现 NaN。
+      const bannerTotal = updated.reduce((sum, comp) => accAdd(sum, comp.grandTotal), 0);
       // 合并为一次推送（原为 setData 后再 _applySearch 二次全量推送）
-      this.setData({ companyStatements: updated, ...this._displayPatch(this.data.workerSummary, updated) });
+      this.setData({
+        companyStatements: updated,
+        formattedReceivable: formatMoney(bannerTotal),
+        ...this._displayPatch(this.data.workerSummary, updated)
+      });
     },
 
     // 阻止事件冒泡（弹窗内容区使用，避免点击输入框时事件冒泡到遮罩层触发关闭）

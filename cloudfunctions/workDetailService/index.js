@@ -104,10 +104,13 @@ exports.main = async (event) => {
       if (over) return { success: false, code: over.code, message: over.message };
     }
     const _id = baseIdOf(d);
-    const docData = { ...d, isRevoked: false, revokeRecordId: '', _version: 0, createdAt: db.serverDate(), updatedAt: db.serverDate() };
+    // createdAt 不放进 docData：下面复用已作废槽位的 update 会把它一起写进去，
+    // 等于把这条工票的"所属时间"改成今天（createdAt 冻结见 :118 的注释）。
+    // 只有真正新建记录时才在 add 里补 createdAt。
+    const docData = { ...d, isRevoked: false, revokeRecordId: '', _version: 0, updatedAt: db.serverDate() };
 
     try {
-      await db.collection('work_details').add({ data: { _id, ...docData } });
+      await db.collection('work_details').add({ data: { _id, ...docData, createdAt: db.serverDate() } });
       return { success: true, _id };
     } catch (e) {
       // 主键冲突：同键记录已存在——未作废则拒绝；已作废（历史冲正）则复用槽位重新激活
@@ -115,6 +118,10 @@ exports.main = async (event) => {
       const doc = snap && snap.data;
       if (!doc) throw e;
       if (!doc.isRevoked) return { success: false, duplicate: true, message: DUPLICATE_MSG };
+      // 复用槽位时故意不写 createdAt（update 不传的字段保持原值）：
+      // createdAt 是这条工票"属于哪个月/哪一天"的唯一依据（AI 近期工票窗口、
+      // 按 createdAt 排序与月份过滤都靠它），重置成今天会让历史工票凭空跳到本月，
+      // 并挤掉真正的新工票。报工时间如需展示请用 updatedAt。
       const upd = await db.collection('work_details').where({ _id, isRevoked: true }).update({
         data: { ...docData, _version: _.inc(1) }
       });
@@ -186,8 +193,9 @@ exports.main = async (event) => {
           data: { isRevoked: true, revokeRecordId: log._id, _version: oldVersion + 1, updatedAt: db.serverDate() }
         });
         if (target && target.isRevoked) {
+          // 同上：复用已作废槽位不重写 createdAt，保留它首次创建的时间
           await t.collection('work_details').doc(newId).update({
-            data: { ...d, isRevoked: false, revokeRecordId: '', _version: Number(target._version || 0) + 1, createdAt: db.serverDate(), updatedAt: db.serverDate() }
+            data: { ...d, isRevoked: false, revokeRecordId: '', _version: Number(target._version || 0) + 1, updatedAt: db.serverDate() }
           });
         } else {
           await t.collection('work_details').add({

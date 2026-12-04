@@ -70,21 +70,29 @@ function serverKeyFlags(dbKeys) {
 }
 
 // 云端钥匙串保存（仅管理员）：写 app_config；之后每次调用的模型解析都会合并这些 Key
+// ★ 合并写入：本次留空的 Key 一律保留库里的原值。
+//   此前是"整文档覆盖"，而客户端保存成功后会清空三个输入框（ai-hub.js saveCloudKeys），
+//   于是"只想改一家的 Key"时，另外两家会被写成不存在 —— 团队统一模型随之集体不可用。
 async function handleSaveKeys(evt) {
   const openid = getOpenid()
   if (!isAdmin(openid)) {
     return { success: false, error: '无权限：不在管理员名单（ADMIN_OPENIDS）' }
   }
+  // 先读旧文档做底稿；文档不存在时 loadDbKeys 返回 null，等价于空底稿
+  const existing = await loadDbKeys()
+  const providers = Object.assign({}, (existing && existing.providers) || {})
   const keys = evt.keys || {}
-  const providers = {}
+  const touched = []
   Object.keys(PROVIDERS).forEach(p => {
     const v = String(keys[p] || '').trim()
-    if (v) {
-      if (!/^[!-~]{16,200}$/.test(v)) throw new Error(p + ' 的 Key 格式不合法（16 位以上可打印字符）')
-      providers[p] = v
-    }
+    if (!v) return // 留空 = 本次不改动这一家，保留原值
+    if (!/^[!-~]{16,200}$/.test(v)) throw new Error(p + ' 的 Key 格式不合法（16 位以上可打印字符）')
+    providers[p] = v
+    touched.push(p)
   })
-  let custom = null
+  // custom 同理：只有本次真的传了合法内容才覆盖，否则沿用旧值（客户端从不下发 custom，
+  // 旧版每次都把它写成 null，等于只要有任意一家 Key 被保存，自定义供应商就没了）
+  let custom = (existing && existing.custom) || null
   if (keys.custom && typeof keys.custom === 'object') {
     const name = String(keys.custom.name || '自定义').slice(0, 20)
     const baseUrl = String(keys.custom.baseUrl || '').trim().replace(/\/+$/, '')
@@ -93,9 +101,11 @@ async function handleSaveKeys(evt) {
       if (!/^https:\/\/[^\s]{1,200}$/.test(baseUrl)) throw new Error('自定义 Base URL 必须以 https:// 开头')
       if (!/^[!-~]{16,200}$/.test(apiKey)) throw new Error('自定义 Key 格式不合法')
       custom = { name: name, baseUrl: baseUrl, apiKey: apiKey }
+      touched.push('custom')
     }
   }
-  if (!Object.keys(providers).length && !custom) {
+  // touched 为空 = 本次一个字都没填（全是空串）：报错，而不是把库里的旧 Key 覆盖成空
+  if (!touched.length) {
     return { success: false, error: '没有可保存的内容（至少填一个 Key）' }
   }
   const payload = { providers: providers, custom: custom, updatedAt: Date.now() }
@@ -106,7 +116,7 @@ async function handleSaveKeys(evt) {
     console.error('[aiService] saveKeys 写入失败', msg(e))
     return { success: false, error: '保存失败：' + msg(e) }
   }
-  console.log('[aiService] saveKeys ok', Object.keys(providers).join(','), custom ? '+custom' : '')
+  console.log('[aiService] saveKeys ok', 'touched=' + touched.join(','), 'total=' + Object.keys(providers).join(','), custom ? '+custom' : '')
   return { success: true, data: { providers: Object.keys(providers), hasCustom: !!custom } }
 }
 

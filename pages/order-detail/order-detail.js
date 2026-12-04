@@ -67,12 +67,12 @@ Page({
       const totals = {}, sizeBreakdowns = {}, workDetailsByColor = {};
       details.forEach(x => {
         totals[x.processName] = (totals[x.processName] || 0) + Number(x.completedQuantity || 0);
-        // 按颜色分组工票记录
+        // 按颜色分组工票记录（未填写颜色的归入 '' 分组）
+        // 注意：这里不能丢弃空色记录。删除款式/删除生产单的拦截完全依赖本结构汇总工票，
+        // 一旦丢弃空色记录，无颜色款式会被误判为"无工票"而放行删除，留下孤儿工票。
         const color = (x.color || '').trim();
-        if (color) {
-          if (!workDetailsByColor[color]) workDetailsByColor[color] = [];
-          workDetailsByColor[color].push(x);
-        }
+        if (!workDetailsByColor[color]) workDetailsByColor[color] = [];
+        workDetailsByColor[color].push(x);
         if (x.sizeDetails && typeof x.sizeDetails === 'object') {
           if (!sizeBreakdowns[x.processName]) sizeBreakdowns[x.processName] = {};
           Object.keys(x.sizeDetails).forEach(s => {
@@ -202,12 +202,52 @@ Page({
       this.setData({ showSizeEditModal: false, modalClosing: false, editingItemIndex: -1, editingSizeKey: '' });
     }, 220);
   },
+  // 某产品行某尺码的"已报工数"：同订单、同颜色、同产品、未作废的工票，
+  // 按工序分别累加 sizeDetails[尺码]，再取各工序合计的最大值。
+  // 取最大值而非跨工序求和，口径与 pages/order-edit/order-edit.js:714-727 一致：
+  // 每道工序都要把同样的件数各做一遍，跨工序求和（4 道工序各报 216 件 = 864）
+  // 会把合法数据误判为超报。
+  // 不分码工票（sizeDetails 为空）不参与本计算：它们不按尺码分配，
+  // 同步函数 syncWorkerSizeDetailsByOrderConfig 也不会改动它们（见 数据库工具类.js:440-447）。
+  _reportedQtyOfSize(item, sizeKey) {
+    if (!item || !sizeKey) return 0;
+    const garment = String(item.garment || '');
+    const color = String(item.color || '').trim();
+    const records = (this.data.workDetailsByColor || {})[color] || [];
+    const perProcess = {};
+    records.forEach(r => {
+      if (String(r.garment || '') !== garment) return;
+      const sd = r.sizeDetails;
+      if (!sd || typeof sd !== 'object') return;
+      const n = Number(sd[sizeKey]) || 0;
+      if (!n) return;
+      const p = String(r.processName || '');
+      perProcess[p] = (perProcess[p] || 0) + n;
+    });
+    const sums = Object.values(perProcess);
+    return sums.length ? Math.max.apply(null, sums) : 0;
+  },
   async confirmSizeEdit() {
     const { editingItemIndex, editingSizeKey, sizeEditValue, itemRows, order } = this.data;
     if (editingItemIndex < 0 || !editingSizeKey) return;
     const newQty = Number(sizeEditValue);
     if (!Number.isFinite(newQty) || newQty < 0) {
       wx.showToast({ title: '请输入有效的数量', icon: 'none' });
+      return;
+    }
+
+    // 已报工下限：该尺码已分配给工人的数量不允许被改小。
+    // 下游 dbUtils.syncWorkerSizeDetailsByOrderConfig 会按 工人旧量/订单旧量*订单新量 等比压缩，
+    // 改小订单数量会直接把工人已报的量压小甚至清零（数据库工具类.js:411-423），
+    // 等于无声扣掉工人工资。这里必须在写库之前拦下。
+    const limitItem = (order.items || [])[editingItemIndex];
+    const reportedQty = this._reportedQtyOfSize(limitItem, editingSizeKey);
+    if (reportedQty > 0 && newQty < reportedQty) {
+      wx.showModal({
+        title: '无法改小',
+        content: `该尺码已报工 ${reportedQty} 件，数量不能小于 ${reportedQty} 件。\n\n如需调整，请先到对应工序删除或修改工票记录。`,
+        showCancel: false
+      });
       return;
     }
     try {
@@ -309,7 +349,12 @@ Page({
       return;
     }
 
-    const color = (item.color || '').trim();
+    // 分组键取自 order.items 的原始颜色（未填时为空串），
+    // 不能直接用 item.color：itemRows 里的 color 是展示值，未填时被 normalizeItems 换成了 '—'，
+    // 用它去 workDetailsByColor 里查会永远查不到，空色款式照样被放行删除。
+    const rawItem = (this.data.order.items || [])[index] || {};
+    const color = String(rawItem.color || '').trim();
+    const colorLabel = color || '未填颜色';
     const workRecords = this.data.workDetailsByColor[color] || [];
 
     // 检查该款式下是否已有工票记录
@@ -317,7 +362,7 @@ Page({
       const processNames = [...new Set(workRecords.map(r => r.processName))].join('、');
       wx.showModal({
         title: '无法删除',
-        content: `该款式（${item.garment} ${color}）已有 ${workRecords.length} 条工票记录（工序：${processNames}），无法删除。\n\n请先到对应工序删除工票记录后，再删除该款式。`,
+        content: `该款式（${item.garment} ${colorLabel}）已有 ${workRecords.length} 条工票记录（工序：${processNames}），无法删除。\n\n请先到对应工序删除工票记录后，再删除该款式。`,
         showCancel: false
       });
       return;
@@ -326,7 +371,7 @@ Page({
     // 弹窗确认
     wx.showModal({
       title: '确认删除',
-      content: `确定删除「${item.garment} ${color} ${item.quantity}件」吗？\n\n删除后不可恢复，订单总件数将重新计算。`,
+      content: `确定删除「${item.garment} ${colorLabel} ${item.quantity}件」吗？\n\n删除后不可恢复，订单总件数将重新计算。`,
       confirmText: '删除',
       confirmColor: '#FF4D4F',
       success: async res => {
