@@ -319,7 +319,7 @@ group('T6e ticketMonthKey / matchTicketMonth / buildRecentTickets(YYYY-MM) / fit
   const big = {
     workers: bigWorkers, companies: [], totalSalary: 999999, totalReceivable: 0, rangeLabel: '全部月份',
     recentTickets: Array.from({ length: 200 }, (_, i) => ({ d: '12-04', worker: '工人' + (i % 80), process: '裁剪', color: '黑色', qty: 10, subtotal: 10, style: 'FRT0769' })),
-    ordersBrief: Array.from({ length: 300 }, (_, i) => ({ style: 'STY' + i, total: 100 }))
+    ordersBrief: Array.from({ length: 300 }, (_, i) => ({ s: 'STY' + i, n: 100, m: [{ m: '2026-11', q: 100, c: '甲公司', st: '进行中' }] }))
   };
   check('原始体积确实超预算', JSON.stringify(big).length > ocrAi.AGGREGATES_BUDGET_CHARS);
   const f1 = ocrAi.fitAggregatesToBudget(big);
@@ -336,6 +336,65 @@ group('T6e ticketMonthKey / matchTicketMonth / buildRecentTickets(YYYY-MM) / fit
   const ft = ocrAi.fitAggregatesToBudget(today);
   check('今日改动 payload 字段不变形', !('totalSalary' in ft) && !('workers' in ft) && ft.totalQty === 5);
   check('非对象入参原样返回', ocrAi.fitAggregatesToBudget(null) === null);
+}
+
+// ============ T6f buildOrdersBrief（按款号聚合） ============
+group('T6f buildOrdersBrief');
+{
+  const cos = [{ _id: 'c1', name: '甲公司' }, { _id: 'c2', name: '乙公司' }];
+  const orders = [
+    { _id: 'o1', styleNumber: 'frt0769', month: '2025-03', totalQuantity: 400, companyId: 'c1', status: '已完成' },
+    { _id: 'o2', styleNumber: 'FRT0769', month: '2025-07', totalQuantity: 800, companyId: 'c1', status: '进行中' },
+    { _id: 'o3', styleNumber: 'FRT0769', month: '2025-07', totalQuantity: 100, companyId: 'c1', status: '进行中' },
+    { _id: 'o4', styleNumber: ' XLG 1 ', month: '2025-05', totalQuantity: 50, companyId: 'c2', status: '已完成' }
+  ];
+  const b1 = ocrAi.buildOrdersBrief(orders, cos);
+  check('款号归一化后合并（大小写/空格）', b1.length === 2 && b1[0].s === 'FRT0769' && b1[1].s === 'XLG1');
+  check('款号按最近活跃月份倒序', b1[0].s === 'FRT0769' && b1[1].s === 'XLG1');
+  const frt = b1[0];
+  check('累计总件数为跨月合计', frt.n === 1300, frt.n);
+  check('同款号同月多单合并为一条', frt.m.length === 2 && frt.m[1].m === '2025-07' && frt.m[1].q === 900, JSON.stringify(frt.m));
+  check('月份按升序排列', frt.m[0].m === '2025-03' && frt.m[1].m === '2025-07');
+  check('公司名与状态随月份记录带出', frt.m[0].c === '甲公司' && frt.m[1].st === '进行中');
+  check('公司名按 id 映射', b1[1].m[0].c === '乙公司');
+
+  // 最近 N 个月截断
+  const many = Array.from({ length: 20 }, (_, i) => ({
+    styleNumber: 'S' + i, month: '2025-' + String((i % 12) + 1).padStart(2, '0'), totalQuantity: 10
+  }));
+  const b2 = ocrAi.buildOrdersBrief(many, []);
+  const allM = Array.from(new Set(b2.reduce((acc, x) => acc.concat(x.m.map(y => y.m)), []))).sort();
+  check('默认只保留最近 12 个月', allM.length <= 12, allM.length);
+  check('常量导出为 12', ocrAi.ORDERS_BRIEF_MONTHS === 12);
+  const b3 = ocrAi.buildOrdersBrief(many, [], 3);
+  const m3 = Array.from(new Set(b3.reduce((acc, x) => acc.concat(x.m.map(y => y.m)), []))).sort();
+  check('月份上限可配置', m3.length <= 3, m3.length);
+
+  // 缺字段的容错
+  const b4 = ocrAi.buildOrdersBrief([
+    { styleNumber: '', month: '2025-01', totalQuantity: 1 },
+    { styleNumber: 'A1', month: '', createDate: '2025-02-11T00:00:00Z', totalQuantity: 5 },
+    { styleNumber: 'A2', month: '', createDate: '', totalQuantity: 5 },
+    null, 'x'
+  ], []);
+  check('空款号/无月份跳过，缺 month 退回 createDate', b4.length === 1 && b4[0].s === 'A1' && b4[0].m[0].m === '2025-02', JSON.stringify(b4));
+  check('空公司名不写入 c 键', !('c' in b4[0].m[0]));
+  check('空入参返回空数组', ocrAi.buildOrdersBrief(null, null).length === 0);
+
+  // 月份写法不统一（历史数据里的 '2025-3'）必须补零后再排序，
+  // 否则字符串排序会把 10 月排到 3 月前面，时间线颠倒
+  const b5 = ocrAi.buildOrdersBrief([
+    { styleNumber: 'K1', month: '2025-10', totalQuantity: 1 },
+    { styleNumber: 'K1', month: '2025-3', totalQuantity: 2 },
+    { styleNumber: 'K1', month: '2025-03', totalQuantity: 3 },
+    { styleNumber: 'K2', month: '2025-12', totalQuantity: 4 }
+  ], []);
+  const k1 = b5.find(x => x.s === 'K1');
+  check('未补零的 2025-3 与 2025-03 视为同一个月并合并件数',
+    !!k1 && k1.m.length === 2 && k1.m[0].m === '2025-03' && k1.m[0].q === 5, JSON.stringify(b5));
+  check('补零后时间线按 03 < 10 升序，款号按最近活跃月倒序',
+    k1 && k1.m.map(x => x.m).join(',') === '2025-03,2025-10' && b5[0].s === 'K2', JSON.stringify(b5));
+  check('非法月份（13 月）被丢弃', ocrAi.buildOrdersBrief([{ styleNumber: 'Z1', month: '2025-13', totalQuantity: 1 }], []).length === 0);
 }
 
 console.log('');

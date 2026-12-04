@@ -6,6 +6,10 @@
 // 镜像说明：slim 压缩与 prompt/草稿校验逻辑与 cloudfunctions/aiService/{draft.js,prompt.js} 是跨端
 // 镜像实现（小程序打包不含 cloudfunctions/），行为一致性由 test-ai-draft.js 交叉断言锁定，改动必须两端同步。
 
+// 款号归一化（纯函数、零依赖）。与订单录入页用同一套规则，
+// 保证"用户口述的款号"和"库里的款号"在喂给模型前已经是同一种写法。
+const { normalizeStyleNumber } = require('./normalizeStyle.js');
+
 // ===== OCR 原始返回 → slim 块（与 aiService/draft.js 镜像）=====
 var SLIM_MAX_ITEMS = 400;
 var SLIM_MAX_TEXT = 120;
@@ -887,6 +891,90 @@ function buildRecentTickets(tickets, orders, monthFilter, maxItems) {
   return out;
 }
 
+// ===== 生产单概要：按款号聚合（纯函数）=====
+// 为什么不用"每张单一行"：旧形态 {style,total} 一张单占一行，单子一多就被体积预算
+// 从尾部整段截掉，而列表是按 createDate 倒序来的，截掉的正是最早的历史单——
+// 而"某款号历史上哪个月做过"恰恰只需要历史。按款号聚合后，一个款号只占一行，
+// 月份明细内嵌，同一款号做 20 次也只是多 20 条月份记录，不会挤掉别的款号。
+// 输出：[{ s 归一化款号, n 累计总件数, m: [{ m 'YYYY-MM', q 该月件数, c 公司名, st 状态 }] }]
+// 约束：只保留最近 monthLimit 个月（默认 12，与"全部月份"的合并上限一致）
+// 排序：m 按月份升序（代码排好，模型按顺序念即可，不用它自己排）；
+//       款号按最近活跃月份倒序（最近在做的排在最前面，避免被预算从尾部砍掉）
+const ORDERS_BRIEF_MONTHS = 12;
+
+// 归档月份统一成 'YYYY-MM'：历史数据里存在 '2025-3' 这种没补零的写法，
+// 直接拿去排序会得到 '2025-10' < '2025-3' 的错误时间线。
+function padMonthKey(v) {
+  const m = String(v == null ? '' : v).trim().match(/^(\d{4})-(\d{1,2})$/);
+  if (!m) return '';
+  const mo = Number(m[2]);
+  return (mo >= 1 && mo <= 12) ? m[1] + '-' + String(mo).padStart(2, '0') : '';
+}
+
+function buildOrdersBrief(orders, companies, monthLimit) {
+  const limit = Number(monthLimit) > 0 ? Math.floor(Number(monthLimit)) : ORDERS_BRIEF_MONTHS;
+  const companyNameOf = {};
+  (Array.isArray(companies) ? companies : []).forEach(c => {
+    if (c && c._id != null) companyNameOf[String(c._id)] = String(c.name || '');
+  });
+
+  // 第一步：每张单折成一行（款号归一化、归档月份取 month 字段，缺失才退回 createDate）
+  const rows = [];
+  (Array.isArray(orders) ? orders : []).forEach(o => {
+    if (!o || typeof o !== 'object') return;
+    const style = normalizeStyleNumber(o.styleNumber).value;
+    if (!style) return;
+    const month = padMonthKey(o.month) || ticketMonthKey(o.month) || ticketMonthKey(o.createDate);
+    if (!month) return; // 没有归档月份就无法归入时间线，跳过，不猜
+    rows.push({
+      style: style,
+      month: month,
+      qty: Number(o.totalQuantity) || 0,
+      company: companyNameOf[String(o.companyId || '')] || '',
+      status: String(o.status || '').trim()
+    });
+  });
+
+  // 第二步：只保留最近 limit 个月
+  const allMonths = Array.from(new Set(rows.map(r => r.month))).sort();
+  const keptMonths = new Set(allMonths.slice(-limit));
+
+  // 第三步：按 (款号, 月份) 聚合。同款号同月有多张单 → 件数累加；
+  // 公司/状态取该月第一张单的值（多张单可能不同，拼成一串会让模型读不准）
+  const byStyle = {};
+  const styleOrder = [];
+  rows.forEach(r => {
+    if (!keptMonths.has(r.month)) return;
+    if (!byStyle[r.style]) {
+      byStyle[r.style] = { s: r.style, n: 0, months: {} };
+      styleOrder.push(r.style);
+    }
+    const g = byStyle[r.style];
+    if (!g.months[r.month]) g.months[r.month] = { m: r.month, q: 0, c: r.company, st: r.status };
+    g.months[r.month].q += r.qty;
+    g.n += r.qty;
+  });
+
+  // 第四步：月份升序、款号按最近活跃月份倒序
+  const round2 = n => Math.round(n * 100) / 100;
+  const sorted = styleOrder.map(s => {
+    const g = byStyle[s];
+    const list = Object.keys(g.months).sort().map(k => {
+      const x = g.months[k];
+      const item = { m: x.m, q: round2(x.q) };
+      if (x.c) item.c = x.c;   // 空公司名不写键，省体积
+      if (x.st) item.st = x.st;
+      return item;
+    });
+    return { s: g.s, n: round2(g.n), m: list, last: list.length ? list[list.length - 1].m : '' };
+  });
+  sorted.sort((a, b) => {
+    if (a.last !== b.last) return a.last < b.last ? 1 : -1;
+    return a.s < b.s ? -1 : (a.s > b.s ? 1 : 0);
+  });
+  return sorted.map(x => ({ s: x.s, n: x.n, m: x.m }));
+}
+
 // 本机最近对话 → 直连模式的上下文（纯函数）：跳过欢迎语/占位/错误气泡，取最近 20 条
 function buildLocalChatHistory(messages) {
   const out = [];
@@ -1151,7 +1239,11 @@ function directTestConnection(opts) {
 const REPORT_SYSTEM_PROMPT = [
   '你是制衣车间的工资数据助手。给你的是真实汇总数据（JSON），你只能依据这些数字回答，严禁编造或推算数据里没有的数字。',
   '面向不擅长看表的老板，用口语化中文，直接给结论。',
-  '数据里除按月汇总外，可能还有 recentTickets（近期工票明细：d 日期 MM-DD / worker 工人 / process 工序 / color 颜色 / qty 数量 / subtotal 金额 / style 款号）与 ordersBrief（生产单概要：style 款号 / total 总件数）。涉及"某张单、某天、最近、按款号"的问题，依据这些明细回答。'
+  '数据里除按月汇总外，可能还有 recentTickets（近期工票明细：d 日期 MM-DD / worker 工人 / process 工序 / color 颜色 / qty 数量 / subtotal 金额 / style 款号）与 ordersBrief（生产单概要，按款号聚合：s 款号 / n 累计总件数 / m 月份明细数组）。涉及"某张单、某天、最近、按款号"的问题，依据这些明细回答。',
+  'ordersBrief 的 m 是月份明细数组，每项 m 归档月份（YYYY-MM）、q 该月件数、c 公司名、st 状态，已按月份从早到晚排好；同款号同月有多张单时 q 是该月合计件数。回答"某款号历史上哪几个月做过"时，按 m 的顺序逐月列出月份、件数、公司、状态，不要漏项、不要重新排序，也不要补 m 里没有的月份。款号已由程序统一了大小写、空格和横杠写法，直接按 s 的写法作答。',
+  '注意：ordersBrief 是跨月的历史时间线，和"当前所选范围"的月度汇总不是同一口径。回答"本月/上月一共多少件、多少钱"这类问题时，用按月汇总里的数字，不要把 ordersBrief 的 q 或 n 加起来当成本月合计。',
+  '状态只有"进行中"和"已完成"两种。已撤销或已删除的生产单不在数据范围内，问到时要明确说明"已撤销的单据不在当前数据里，无法列出"，不得编造不存在的单据，也不得用别的款号顶替。',
+  'ordersBrief 只包含近 12 个月内有单据的款号，更早的款号不会出现；数据里确实没有的款号，要直接回答"数据里没有这个款号"，不要猜测。'
 ].join('\n');
 
 const REPORT_ANOMALY_HINT = [
@@ -1519,6 +1611,7 @@ module.exports = {
   buildOrderEditDraft, buildTicketSizeDetails, GARMENT_OPTIONS,
   fetchProviderModels, fetchServerModels, callAiService, slimReportAggregates, mergeRangeAggregates, buildRecentTickets, buildTodayChanges, matchName, mapTicketsToContext, formatAnomaliesText,
   fitAggregatesToBudget, AGGREGATES_BUDGET_CHARS, RECENT_TICKETS_MAX, ticketMonthKey, matchTicketMonth,
+  buildOrdersBrief, ORDERS_BRIEF_MONTHS,
   fetchServerConfig, refreshAiConfig, getAiRuntime, getAiConfigSnapshot, getAiMode, setAiMode,
   chooseModelKey, getStoredModelKey, getStoredModelMeta, setStoredModelKey,
   getCustomModels, addCustomModels, removeCustomModel, clearDirectModelSelection,

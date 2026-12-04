@@ -743,11 +743,20 @@ Page({
     } catch (e) {
       console.warn('[ai-hub] 工票/生产单明细读取失败（汇总问答不受影响）:', e && e.message);
     }
-    // 生产单概要不再固定截 30 张：先全量给出，由 fitAggregatesToBudget 按体积预算收缩
-    const ordersBrief = ordersAll.map(o => ({
-      style: String(o.styleNumber || ''),
-      total: Number(o.totalQuantity) || 0
-    })).filter(x => x.style);
+    // 生产单概要按款号聚合：一个款号一行、月份明细内嵌。
+    // 旧形态是"每张单一行 {style,total}"，按 createDate 倒序排列、靠体积预算取前 N 条，
+    // 单子一多就被整段截断，而且截掉的正是最早的历史单——
+    // 而"某款号历史上哪个月做过"恰恰只需要历史。按款号聚合后，同一款号做 20 次
+    // 也只是多 20 条月份记录，不会把别的款号挤掉。
+    // 公司名要 id→name 映射，取不到就让 c 留空（不影响按月份/按款号回答）。
+    let companies = [];
+    try {
+      const master = await dbUtils.getMasterData();
+      companies = (master && master.companies) || [];
+    } catch (e) {
+      console.warn('[ai-hub] 公司名映射读取失败（生产单概要里公司名留空）:', e && e.message);
+    }
+    const ordersBrief = ocrAi.buildOrdersBrief(ordersAll, companies);
 
     let agg;
     if (range === 'all') {
