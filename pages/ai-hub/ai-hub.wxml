@@ -146,38 +146,41 @@
     <view class="field-row" wx:if="{{orders.length}}">
       <button class="mini-btn ghost full {{parseLoading ? 'disabled' : ''}}" bindtap="parseTickets">{{parseLoading ? 'AI 解析中...' : '🪄 AI 拆解（工单/工票）'}}</button>
     </view>
-    <!-- 新工单草稿（一句话开工）：AI 预填，缺的在这里/建单页补齐 -->
-    <view wx:if="{{planOrder}}" class="order-draft">
-      <view class="hint">🧾 检测到要开新工单：AI 已预填草稿。缺的款号/数量补齐后，去建单页保存（AI 不直接写工单）。</view>
+    <!-- 新工单草稿（一句话开工，支持一次拆多张）：AI 预填，缺的在这里/建单页补齐 -->
+    <view wx:for="{{planOrders}}" wx:for-item="po" wx:for-index="oi" wx:key="oi" class="order-draft">
+      <view class="hint">🧾 第 {{oi + 1}} / {{planOrders.length}} 张新工单：AI 已预填草稿。缺的款号/数量补齐后，去建单页保存（AI 不直接写工单）。</view>
       <view class="field-row">
-        <picker range="{{companyOptions}}" range-key="name" value="{{companyPickIndex}}" bindchange="onOrderCompanyPick">
-          <view class="t-field {{companyPickIndex >= 0 ? '' : 'bad'}}">🏢 {{companyPickIndex >= 0 && companyOptions[companyPickIndex] ? companyOptions[companyPickIndex].name : (planOrder.companyName || '选公司')}}</view>
+        <picker range="{{companyOptions}}" range-key="name" value="{{po.companyPickIndex}}" data-oi="{{oi}}" bindchange="onOrderCompanyPick">
+          <view class="t-field {{po.companyPickIndex >= 0 ? '' : 'bad'}}">🏢 {{po.companyPickIndex >= 0 && companyOptions[po.companyPickIndex] ? companyOptions[po.companyPickIndex].name : (po.order.companyName || '选公司')}}</view>
         </picker>
-        <input class="t-input wide" value="{{styleNumberInput}}" placeholder="款号（可留空）" bindinput="onStyleNoInput"/>
+        <input class="t-input wide" value="{{po.styleNumberInput}}" data-oi="{{oi}}" placeholder="款号（可留空）" bindinput="onStyleNoInput"/>
       </view>
-      <view class="color-block" wx:for="{{planColors}}" wx:for-item="pc" wx:for-index="ci" wx:key="ci">
+      <view class="color-block" wx:for="{{po.colors}}" wx:for-item="pc" wx:for-index="ci" wx:key="ci">
         <view class="color-head">
-          <input class="t-input" value="{{pc.color}}" data-ci="{{ci}}" data-field="color" bindinput="onPlanColorInput" placeholder="颜色"/>
-          <input class="t-input" value="{{pc.garment}}" data-ci="{{ci}}" data-field="garment" bindinput="onPlanColorInput" placeholder="品类"/>
-          <text class="remove" data-ci="{{ci}}" catchtap="removePlanColor">×</text>
+          <input class="t-input" value="{{pc.color}}" data-oi="{{oi}}" data-ci="{{ci}}" data-field="color" bindinput="onPlanColorInput" placeholder="颜色"/>
+          <input class="t-input" value="{{pc.garment}}" data-oi="{{oi}}" data-ci="{{ci}}" data-field="garment" bindinput="onPlanColorInput" placeholder="品类"/>
+          <text class="remove" data-oi="{{oi}}" data-ci="{{ci}}" catchtap="removePlanColor">×</text>
         </view>
         <view class="size-line" wx:for="{{pc.sizes}}" wx:for-item="sz" wx:for-index="si" wx:key="si">
-          <input class="t-input" value="{{sz.size}}" data-ci="{{ci}}" data-si="{{si}}" data-field="size" bindinput="onPlanSizeInput" placeholder="尺码"/>
-          <input class="t-input" type="number" value="{{sz.qty ? sz.qty : ''}}" data-ci="{{ci}}" data-si="{{si}}" data-field="qty" bindinput="onPlanSizeInput" placeholder="数量"/>
-          <text class="remove" data-ci="{{ci}}" data-si="{{si}}" catchtap="removePlanSize">×</text>
+          <input class="t-input" value="{{sz.size}}" data-oi="{{oi}}" data-ci="{{ci}}" data-si="{{si}}" data-field="size" bindinput="onPlanSizeInput" placeholder="尺码"/>
+          <input class="t-input" type="number" value="{{sz.qty ? sz.qty : ''}}" data-oi="{{oi}}" data-ci="{{ci}}" data-si="{{si}}" data-field="qty" bindinput="onPlanSizeInput" placeholder="数量"/>
+          <text class="remove" data-oi="{{oi}}" data-ci="{{ci}}" data-si="{{si}}" catchtap="removePlanSize">×</text>
         </view>
-        <text class="add-link" data-ci="{{ci}}" bindtap="addPlanSize">＋ 加尺码</text>
+        <text class="add-link" data-oi="{{oi}}" data-ci="{{ci}}" bindtap="addPlanSize">＋ 加尺码</text>
       </view>
-      <text class="add-link" bindtap="addPlanColor">＋ 加颜色</text>
+      <text class="add-link" data-oi="{{oi}}" bindtap="addPlanColor">＋ 加颜色</text>
       <view class="field-row">
-        <picker range="{{templates}}" range-key="name" value="{{templatePickIndex}}" bindchange="onTemplatePick">
-          <view class="t-field {{templatePickIndex >= 0 ? '' : 'bad'}}">🧵 工序模板：{{templatePickIndex >= 0 && templates[templatePickIndex] ? templates[templatePickIndex].name : '请选择'}}</view>
+        <picker range="{{templates}}" range-key="name" value="{{po.templatePickIndex}}" data-oi="{{oi}}" bindchange="onTemplatePick">
+          <view class="t-field {{po.templatePickIndex >= 0 ? '' : 'bad'}}">🧵 工序模板：{{po.templatePickIndex >= 0 && templates[po.templatePickIndex] ? templates[po.templatePickIndex].name : '请选择'}}</view>
         </picker>
       </view>
       <view class="field-row">
-        <button class="mini-btn full" bindtap="goCreateOrder">① 预填并去建单页保存</button>
+        <button class="mini-btn full" data-oi="{{oi}}" bindtap="goCreateOrderOne">① 预填并去建单页保存</button>
       </view>
       <view class="hint">建单页会弹"恢复草稿"→ 点"继续"；款号/缺的数量在那里补齐；保存后回这里选中新单再保存工票。</view>
+    </view>
+    <view class="field-row" wx:if="{{planOrders.length > 1}}">
+      <button class="mini-btn ghost full" bindtap="goCreateOrdersBatch">② 依次建全部 {{planOrders.length}} 张（建完一张自动续下一张）</button>
     </view>
     <view wx:if="{{ticketDrafts.length}}" class="ticket-drafts">
       <view class="hint">确认闸门：以下每条都要人工核对无误才会保存；标红的项需手动修正。</view>
@@ -196,6 +199,12 @@
           </picker>
           <picker range="{{ticketColorOptions}}" data-index="{{index}}" data-field="color" bindchange="onDraftPick">
             <view class="t-field">🎨 {{item.color || '不限颜色'}}</view>
+          </picker>
+        </view>
+        <!-- 归属单：一次拆出多张新单时，必须人工确认这条工票算在哪张单上，缺省不给默认值 -->
+        <view class="ticket-fields" wx:if="{{planOrders.length > 1}}">
+          <picker range="{{planOrderLabels}}" data-index="{{index}}" data-field="orderRef" bindchange="onDraftPick">
+            <view class="t-field {{item.orderRef >= 0 ? '' : 'bad'}}">📄 归属：{{item.orderRef >= 0 && planOrderLabels[item.orderRef] ? planOrderLabels[item.orderRef] : '待选（第几张单）'}}</view>
           </picker>
         </view>
         <view class="ticket-fields">

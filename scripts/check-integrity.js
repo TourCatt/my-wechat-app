@@ -15,7 +15,7 @@ console.log('[1] ai-hub wxml ↔ js 绑定');
   for (const m of wxml.matchAll(/(?:bind|catch)\w+="([A-Za-z]\w*)"/g)) handlers.add(m[1]);
   const missing = [...handlers].filter(h => !new RegExp('\\b' + h + '\\s*\\(').test(js));
   check('事件处理器 ' + handlers.size + ' 个全部存在', missing.length === 0, missing.join(','));
-  const dataRefs = ['planOrder', 'planColors', 'ticketDrafts', 'groupModel', 'groupModelLabel', 'mode', 'serverKeys', 'ticketProcessOptions', 'ticketColorOptions', 'keyVisible', 'cloudKeys', 'savingModel', 'serverEnabled', 'serverReady'];
+  const dataRefs = ['planOrders', 'planOrderCount', 'planOrderLabels', 'ticketDrafts', 'groupModel', 'groupModelLabel', 'mode', 'serverKeys', 'ticketProcessOptions', 'ticketColorOptions', 'keyVisible', 'cloudKeys', 'savingModel', 'serverEnabled', 'serverReady'];
   const missData = dataRefs.filter(k => !js.includes(k + ':'));
   check('data 字段齐全', missData.length === 0, missData.join(','));
 }

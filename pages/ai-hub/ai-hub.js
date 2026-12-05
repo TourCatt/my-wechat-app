@@ -68,11 +68,12 @@ Page({
     parseLoading: false,
     ticketDrafts: [],
     saving: false,
-    planOrder: null,        // 口述出的新工单草稿（可编辑），null=本次只拆工票
-    planColors: [],         // 工单草稿的颜色/尺码/数量（可编辑）
-    styleNumberInput: '',
-    companyPickIndex: -1,
-    templatePickIndex: -1,
+    // 一句话开工的多单草稿：每项独立可编辑，互不干扰
+    // { order:{companyName,styleNumber,colors}, colors:[], styleNumberInput:'', companyPickIndex:-1, templatePickIndex:-1 }
+    // 旧版是单值 planOrder/planColors/…，多单场景会把第 2 张以后的单静默丢掉，故整体改为数组
+    planOrders: [],
+    planOrderCount: 0,      // 本次一句话拆出几张新单（= planOrders.length，供保存工票前拦归属不清的行）
+    planOrderLabels: [],    // 每张新单的显示名（款号，空则"第 N 张"），供工票"归属单"下拉用
     ticketColorOptions: [],
     ticketProcessOptions: [],
     ticketsNeedOrder: false
@@ -949,11 +950,8 @@ Page({
       // 语音记工工作区一并清空
       ticketText: '',
       ticketDrafts: [],
-      planOrder: null,
-      planColors: [],
-      styleNumberInput: '',
-      companyPickIndex: -1,
-      templatePickIndex: -1,
+      planOrders: [],
+      planOrderCount: 0,
       ticketColorOptions: [],
       ticketProcessOptions: [],
       ticketsNeedOrder: false
@@ -1068,37 +1066,53 @@ Page({
             55000, 'AI 解析'
           );
       if (!result.success) throw new Error(result.error || '解析失败');
-      const plan = { order: result.data.order || null, tickets: result.data.tickets || [] };
-      if (!plan.order && !plan.tickets.length) {
+      // 云端/直连已统一返回 orders 数组；兼容只有 order 的旧响应
+      const planOrders = (Array.isArray(result.data.orders) && result.data.orders.length)
+        ? result.data.orders.slice(0, ocrAi.MAX_ORDERS)
+        : (result.data.order ? [result.data.order] : []);
+      const tickets = result.data.tickets || [];
+      if (!planOrders.length && !tickets.length) {
         wx.showToast({ title: '没拆出内容，试着说得更明确', icon: 'none' });
         return;
       }
-      // 工票颜色候补：新工单的颜色优先，其次当前订单颜色
-      const colorOptions = plan.order ? plan.order.colors.map(c => c.color).filter(Boolean) : (order ? order.colors : []);
-      const drafts = ocrAi.mapTicketsToContext(plan.tickets, { workers: this.data.workers, processes: order ? order.processes : [], colors: colorOptions });
-      // 新工单草稿：公司/模板匹配 + 生成预填信息
-      let companyPickIndex = -1, templatePickIndex = -1;
-      if (plan.order) {
-        const built = ocrAi.buildOrderEditDraft(plan.order, this.data.companyOptions, this.data.templates, drafts.map(d => d.processName));
-        companyPickIndex = built.companyIndex;
-        templatePickIndex = built.suggestedTemplateId
-          ? this.data.templates.findIndex(t => t.id === built.suggestedTemplateId) : -1;
-      }
+      // 每张新单各自一份可编辑草稿（公司/款号/模板索引互不干扰）
+      const plans = planOrders.map(o => this._makePlanItem(o, tickets));
+      // 工票颜色候补：所有新单颜色并集（去重），其次当前订单颜色。
+      // 多单时每条工票的颜色到底属于哪张单，由 orderRef 下拉显式指定，这里只负责给候选。
+      const seen = {};
+      const colorOptions = [];
+      plans.forEach(p => (p.colors || []).forEach(c => {
+        const name = String((c && c.color) || '').trim();
+        if (!name || seen[name]) return;
+        seen[name] = true;
+        colorOptions.push(name);
+      }));
+      if (!colorOptions.length && order) order.colors.forEach(c => colorOptions.push(c));
+      const drafts = ocrAi.mapTicketsToContext(tickets, {
+        workers: this.data.workers, processes: order ? order.processes : [], colors: colorOptions
+      });
       this.setData({
-        planOrder: plan.order,
-        planColors: plan.order ? JSON.parse(JSON.stringify(plan.order.colors)) : [],
-        styleNumberInput: plan.order ? (plan.order.styleNumber || '') : '',
-        companyPickIndex: companyPickIndex,
-        templatePickIndex: templatePickIndex,
+        planOrders: plans,
+        planOrderCount: plans.length,
+        planOrderLabels: plans.map((p, i) => {
+          const sty = String((p.order && p.order.styleNumber) || '').trim();
+          return sty || ('第 ' + (i + 1) + ' 张');
+        }),
         ticketColorOptions: colorOptions,
         ticketProcessOptions: order ? order.processes : [],
         ticketDrafts: drafts,
-        ticketsNeedOrder: !!plan.order
+        ticketsNeedOrder: plans.length > 0
       });
-      wx.showToast({ title: plan.order ? '已拆出工单草稿 + ' + drafts.length + ' 条工票' : '已拆出 ' + drafts.length + ' 条工票', icon: 'none' });
+      const nOrders = plans.length;
+      wx.showToast({
+        title: nOrders
+          ? ('已拆出 ' + nOrders + ' 张新单 + ' + drafts.length + ' 条工票')
+          : ('已拆出 ' + drafts.length + ' 条工票'),
+        icon: 'none'
+      });
       // 自动滚到拆解结果，老板不用自己找
       wx.nextTick(() => {
-        wx.pageScrollTo({ selector: '.ticket-drafts', duration: 300, fail: () => {} });
+        wx.pageScrollTo({ selector: nOrders ? '.order-draft' : '.ticket-drafts', duration: 300, fail: () => {} });
       });
     } catch (e) {
       wx.showModal({ title: '解析失败', content: String((e && (e.message || e.errMsg)) || e).slice(0, 200), showCancel: false });
@@ -1107,122 +1121,262 @@ Page({
     }
   },
 
-  // ===== 工单草稿编辑（一句话开工） =====
+  // 把 AI 拆出的一张新单转成可编辑草稿项：公司/模板各自匹配，缺省留空由人工补
+  _makePlanItem(order, tickets) {
+    const tplList = this.data.templates || [];
+    const processNames = (tickets || []).map(d => d && d.processName).filter(Boolean);
+    const built = ocrAi.buildOrderEditDraft(order, this.data.companyOptions || [], tplList, processNames);
+    const tplIdx = built.suggestedTemplateId ? tplList.findIndex(t => t.id === built.suggestedTemplateId) : -1;
+    return {
+      order: order,
+      colors: order && Array.isArray(order.colors) ? JSON.parse(JSON.stringify(order.colors)) : [],
+      styleNumberInput: order ? String(order.styleNumber || '') : '',
+      companyPickIndex: built.companyIndex,
+      templatePickIndex: tplIdx
+    };
+  },
+
+  // 取 data-oi 指向的草稿项下标；缺失/非法返回 -1（调用方必须自己兜）
+  _planIndex(e) {
+    const ds = (e && e.currentTarget && e.currentTarget.dataset) || {};
+    const oi = Number(ds.oi);
+    return (Number.isInteger(oi) && oi >= 0 && oi < this.data.planOrders.length) ? oi : -1;
+  },
+
+  // 用"函数式"更新草稿数组：只替换目标项，其余项保持同一引用，避免整体深拷贝带来的无谓重渲染
+  _patchPlanItem(oi, patch) {
+    const plans = this.data.planOrders.slice();
+    if (!plans[oi]) return;
+    plans[oi] = Object.assign({}, plans[oi], patch);
+    this.setData({ planOrders: plans });
+  },
+
+  // ===== 工单草稿编辑（一句话开工，支持多单） =====
+  // 所有草稿编辑都带 data-oi（第几张单）：多单场景下事件必须能定位到具体哪一张，
+  // 否则会像旧版一样全部写进同一份 planColors，第 2 张单的内容被静默吞掉。
   onOrderCompanyPick(e) {
-    this.setData({ companyPickIndex: Number(e.detail.value) || 0 });
+    const oi = this._planIndex(e);
+    if (oi < 0) return;
+    this._patchPlanItem(oi, { companyPickIndex: Number(e.detail.value) || 0 });
   },
 
   onStyleNoInput(e) {
-    this.setData({ styleNumberInput: e.detail.value });
+    const oi = this._planIndex(e);
+    if (oi < 0) return;
+    this._patchPlanItem(oi, { styleNumberInput: e.detail.value });
   },
 
   onTemplatePick(e) {
-    this.setData({ templatePickIndex: Number(e.detail.value) || 0 });
+    const oi = this._planIndex(e);
+    if (oi < 0) return;
+    this._patchPlanItem(oi, { templatePickIndex: Number(e.detail.value) || 0 });
   },
 
   onPlanColorInput(e) {
+    const oi = this._planIndex(e);
     const ci = Number(e.currentTarget.dataset.ci);
     const field = e.currentTarget.dataset.field;
-    const colors = this.data.planColors.slice();
+    const plans = this.data.planOrders.slice();
+    if (oi < 0 || !plans[oi]) return;
+    const colors = (plans[oi].colors || []).slice();
     if (!colors[ci]) return;
     colors[ci] = Object.assign({}, colors[ci]);
     colors[ci][field] = e.detail.value;
-    this.setData({ planColors: colors });
+    this._patchPlanItem(oi, { colors: colors });
   },
 
   onPlanSizeInput(e) {
+    const oi = this._planIndex(e);
     const ci = Number(e.currentTarget.dataset.ci);
     const si = Number(e.currentTarget.dataset.si);
     const field = e.currentTarget.dataset.field;
-    const colors = this.data.planColors.slice();
-    if (!colors[ci] || !colors[ci].sizes[si]) return;
+    const plans = this.data.planOrders.slice();
+    if (oi < 0 || !plans[oi]) return;
+    const colors = (plans[oi].colors || []).slice();
+    if (!colors[ci] || !colors[ci].sizes || !colors[ci].sizes[si]) return;
     const sizes = colors[ci].sizes.slice();
     const item = Object.assign({}, sizes[si]);
     if (field === 'size') item.size = e.detail.value;
     else item.qty = Number(e.detail.value) || 0;
     sizes[si] = item;
     colors[ci] = Object.assign({}, colors[ci], { sizes: sizes });
-    this.setData({ planColors: colors });
+    this._patchPlanItem(oi, { colors: colors });
   },
 
-  addPlanColor() {
-    this.setData({ planColors: this.data.planColors.concat({ color: '', garment: '上衣', sizes: [{ size: '', qty: 0 }], totalQty: 0 }) });
+  addPlanColor(e) {
+    const oi = this._planIndex(e);
+    const plans = this.data.planOrders.slice();
+    if (oi < 0 || !plans[oi]) return;
+    this._patchPlanItem(oi, {
+      colors: (plans[oi].colors || []).concat({ color: '', garment: '上衣', sizes: [{ size: '', qty: 0 }], totalQty: 0 })
+    });
   },
 
   removePlanColor(e) {
+    const oi = this._planIndex(e);
     const ci = Number(e.currentTarget.dataset.ci);
-    const colors = this.data.planColors.slice();
+    const plans = this.data.planOrders.slice();
+    if (oi < 0 || !plans[oi]) return;
+    const colors = (plans[oi].colors || []).slice();
+    if (!colors[ci]) return;
     colors.splice(ci, 1);
-    this.setData({ planColors: colors });
+    this._patchPlanItem(oi, { colors: colors });
   },
 
   addPlanSize(e) {
+    const oi = this._planIndex(e);
     const ci = Number(e.currentTarget.dataset.ci);
-    const colors = this.data.planColors.slice();
+    const plans = this.data.planOrders.slice();
+    if (oi < 0 || !plans[oi]) return;
+    const colors = (plans[oi].colors || []).slice();
     if (!colors[ci]) return;
-    colors[ci] = Object.assign({}, colors[ci], { sizes: colors[ci].sizes.concat({ size: '', qty: 0 }) });
-    this.setData({ planColors: colors });
+    colors[ci] = Object.assign({}, colors[ci], { sizes: (colors[ci].sizes || []).concat({ size: '', qty: 0 }) });
+    this._patchPlanItem(oi, { colors: colors });
   },
 
   removePlanSize(e) {
+    const oi = this._planIndex(e);
     const ci = Number(e.currentTarget.dataset.ci);
     const si = Number(e.currentTarget.dataset.si);
-    const colors = this.data.planColors.slice();
-    if (!colors[ci]) return;
+    const plans = this.data.planOrders.slice();
+    if (oi < 0 || !plans[oi]) return;
+    const colors = (plans[oi].colors || []).slice();
+    if (!colors[ci] || !colors[ci].sizes) return;
     const sizes = colors[ci].sizes.slice();
+    if (!sizes[si]) return;
     sizes.splice(si, 1);
     colors[ci] = Object.assign({}, colors[ci], { sizes: sizes });
-    this.setData({ planColors: colors });
+    this._patchPlanItem(oi, { colors: colors });
   },
 
-  // ① 预填并去建单页：写官方草稿通道（order_edit_draft），建单页保存走现有链路
-  goCreateOrder() {
-    const planOrder = this.data.planOrder;
-    if (!planOrder) return;
-    const company = this.data.companyOptions[this.data.companyPickIndex];
-    if (!company && !planOrder.companyName) {
-      wx.showModal({ title: '还差公司', content: '请在草稿里选定公司（名单里没有就先到基础资料建档）。', showCancel: false });
-      return;
-    }
-    const colors = this.data.planColors;
-    if (!colors.length) {
-      wx.showModal({
-        title: '草稿里还没有颜色',
-        content: '点"＋ 加颜色"补上，或直接去建单页里添加颜色/尺码（那里有一行现成的空白行）。',
-        showCancel: false
-      });
-      return;
-    }
+  // 校验并把第 oi 张草稿拼成 buildOrderEditDraft 需要的 order 结构。
+  // 返回 { ok, message, order }：message 非空表示有问题，调用方直接弹窗给用户看。
+  _collectPlanOrder(oi) {
+    const plans = this.data.planOrders || [];
+    const plan = plans[oi];
+    if (!plan) return { ok: false, message: '草稿已失效，请重新拆解' };
+    const label = '第 ' + (oi + 1) + ' 张';
+    const company = this.data.companyOptions[plan.companyPickIndex];
+    const companyName = company ? company.name : String((plan.order && plan.order.companyName) || '');
+    if (!companyName) return { ok: false, message: label + '还没选公司（名单里没有就先到基础资料建档）。' };
+    const colors = plan.colors || [];
+    if (!colors.length) return { ok: false, message: label + '草稿里还没有颜色（点"＋ 加颜色"补上，或去建单页里加）。' };
     for (let i = 0; i < colors.length; i++) {
       if (!String(colors[i].color || '').trim()) {
-        wx.showModal({ title: '第 ' + (i + 1) + ' 个颜色名称为空', content: '填上颜色名，或删掉该行。', showCancel: false });
-        return;
+        return { ok: false, message: label + '第 ' + (i + 1) + ' 个颜色名称为空，填上或删掉该行。' };
       }
       const hasSize = (colors[i].sizes || []).some(s => String(s.size || '').trim());
       if (!hasSize && !(colors[i].totalQty > 0)) {
-        wx.showModal({ title: '「' + colors[i].color + '」还没有尺码', content: '至少加一个尺码，或直接给该颜色填总数。', showCancel: false });
-        return;
+        return { ok: false, message: label + '「' + colors[i].color + '」还没有尺码（至少加一个尺码，或给该颜色填总数）。' };
       }
     }
-    const order = {
-      companyName: company ? company.name : planOrder.companyName,
-      styleNumber: String(this.data.styleNumberInput || '').trim(),
-      colors: colors
+    return {
+      ok: true,
+      order: {
+        companyName: companyName,
+        styleNumber: String(plan.styleNumberInput || '').trim(),
+        colors: colors
+      }
     };
-    const built = ocrAi.buildOrderEditDraft(order, this.data.companyOptions, this.data.templates, this.data.ticketDrafts.map(d => d.processName));
-    let existing = null;
-    try { existing = wx.getStorageSync('order_edit_draft'); } catch (e) { existing = null; }
+  },
+
+  // 生成单张建单草稿（不写存储），供单张/批量两条通道复用
+  _buildDraftOf(oi) {
+    const collected = this._collectPlanOrder(oi);
+    if (!collected.ok) return collected;
+    const built = ocrAi.buildOrderEditDraft(
+      collected.order, this.data.companyOptions, this.data.templates,
+      this.data.ticketDrafts.map(d => d.processName)
+    );
+    return { ok: true, draft: built.draft };
+  },
+
+  // ① 预填并去建单页：单张通道，仍写官方草稿键（order_edit_draft）
+  goCreateOrderOne(e) {
+    const oi = this._planIndex(e);
+    const target = oi >= 0 ? oi : 0;
+    const built = this._buildDraftOf(target);
+    if (!built.ok) {
+      wx.showModal({ title: '这张还差内容', content: built.message, showCancel: false });
+      return;
+    }
+    let existing = null, existingBatch = null;
+    try { existing = wx.getStorageSync('order_edit_draft'); } catch (err) { existing = null; }
+    try { existingBatch = wx.getStorageSync('order_edit_batch'); } catch (err) { existingBatch = null; }
+    // 单张通道必须清掉批量队列：建单页 afterNewReady 的优先级是"队列 > 单张草稿"，
+    // 队列还在就轮不到刚写进去的这张，用户会以为"点了没反应"。
     const doWrite = () => {
-      try { wx.setStorageSync('order_edit_draft', built.draft); } catch (e) {
-        wx.showModal({ title: '写入草稿失败', content: String(e && e.message || e), showCancel: false });
+      try {
+        wx.removeStorageSync('order_edit_batch');
+        wx.setStorageSync('order_edit_draft', built.draft);
+      } catch (err) {
+        wx.showModal({ title: '写入草稿失败', content: String((err && err.message) || err), showCancel: false });
         return;
       }
       wx.navigateTo({ url: '/pages/order-edit/order-edit' });
     };
-    if (existing && existing.form) {
+    const warnings = [];
+    if (existing && existing.form) warnings.push('一份未保存的单张建单草稿');
+    if (existingBatch && Array.isArray(existingBatch.items) && existingBatch.items.length) {
+      const done = Number(existingBatch.cursor) || 0;
+      warnings.push('一批还没建完的队列（' + existingBatch.items.length + ' 张，已建 ' + done + ' 张）');
+    }
+    if (warnings.length) {
       wx.showModal({
-        title: '将覆盖建单草稿',
-        content: '检测到本机已有一份未保存的建单草稿，继续将覆盖它。',
+        title: '将覆盖本机未完成内容',
+        content: '检测到本机还有' + warnings.join('、') + '，继续将覆盖它。',
+        success: r => { if (r.confirm) doWrite(); }
+      });
+      return;
+    }
+    doWrite();
+  },
+
+  // ② 批量通道：把所有草稿按顺序写进 order_edit_batch，由建单页逐张建完自跳。
+  // 与单张通道互斥（见 pages/order-edit/order-edit.js 的 afterNewReady 优先级），
+  // 否则批量建到一半退回再走单张，会有一张草稿永远轮不到。
+  goCreateOrdersBatch() {
+    const plans = this.data.planOrders || [];
+    if (!plans.length) return;
+    const items = [];
+    for (let i = 0; i < plans.length; i++) {
+      const built = this._buildDraftOf(i);
+      if (!built.ok) {
+        wx.showModal({ title: '第 ' + (i + 1) + ' 张还差内容', content: built.message, showCancel: false });
+        return;
+      }
+      items.push(built.draft);
+    }
+    let existingSingle = null, existingBatch = null;
+    try { existingSingle = wx.getStorageSync('order_edit_draft'); } catch (err) {}
+    try { existingBatch = wx.getStorageSync('order_edit_batch'); } catch (err) {}
+    const warnings = [];
+    if (existingSingle && existingSingle.form) warnings.push('一份未保存的单张建单草稿');
+    if (existingBatch && existingBatch.items && existingBatch.items.length) {
+      warnings.push('一批还没建完的队列（' + existingBatch.items.length + ' 张，已建 ' + (Number(existingBatch.cursor) || 0) + ' 张）');
+    }
+    const doWrite = () => {
+      try {
+        wx.removeStorageSync('order_edit_draft');
+        // hops 归零：这是新的一批，自跳计数不能继承上一批的
+        // auto=false：首次进入要让用户确认一声"还有 N 张待建"，确认后才置 true
+        wx.setStorageSync('order_edit_batch', {
+          createdAt: Date.now(),
+          cursor: 0,
+          hops: 0,
+          auto: false,
+          items: items
+        });
+      } catch (err) {
+        wx.showModal({ title: '写入批量队列失败', content: String((err && err.message) || err), showCancel: false });
+        return;
+      }
+      wx.navigateTo({ url: '/pages/order-edit/order-edit' });
+    };
+    if (warnings.length) {
+      wx.showModal({
+        title: '将覆盖本机未完成内容',
+        content: '检测到本机还有' + warnings.join('、') + '，继续将覆盖它。',
         success: r => { if (r.confirm) doWrite(); }
       });
       return;
@@ -1245,8 +1399,15 @@ Page({
       drafts[i].processName = (order && order.processes[idx]) || drafts[i].processName;
       drafts[i].processMatch = 'exact';
     } else if (field === 'color') {
-      drafts[i].color = idx === 0 ? '' : ((order && order.colors[idx - 1]) || '');
+      // 颜色候补已改为本次所有新单颜色的并集（ticketColorOptions），
+      // 不能再按选中生产单的 colors 取——多单场景下 order 可能为空或不是对应那张单
+      const opts = this.data.ticketColorOptions || [];
+      drafts[i].color = idx === 0 ? '' : (opts[idx - 1] || '');
       drafts[i].colorMatch = 'exact';
+    } else if (field === 'orderRef') {
+      // 归属单：显式选第几张新单；越界一律回到 -1（待选），不给默认值
+      const n = Number(e.detail.value);
+      drafts[i].orderRef = (Number.isInteger(n) && n >= 0 && n < this.data.planOrders.length) ? n : -1;
     }
     this.setData({ ticketDrafts: drafts });
   },
@@ -1268,6 +1429,8 @@ Page({
       workerId: '', workerName: '', workerMatch: 'none',
       processName: order.processes[0] || '', processMatch: 'exact',
       color: order.colors[0] || '', colorMatch: 'exact',
+      // 手工加行同样是"一句话开工"的产物：多单时归属必须人工指定，不给默认值
+      orderRef: (Number(this.data.planOrderCount) > 1 ? -1 : 0),
       quantity: 0, unitPrice: 0, remark: ''
     });
     this.setData({ ticketDrafts: drafts });
@@ -1287,8 +1450,32 @@ Page({
     if (!order) { wx.showToast({ title: '请先在上方选择生产单', icon: 'none' }); return; }
     const drafts = this.data.ticketDrafts;
     if (!drafts.length) { wx.showToast({ title: '没有待保存的工票', icon: 'none' }); return; }
+    // 一句话拆出多张新单时，界面上的生产单选择器只能指向一张；
+    // 保存前必须知道每条工票算在哪张单，否则挂上去就是记错账。
+    // 规则：多单时 orderRef 必须显式选定（>=0），且只放行归属第 1 张的行，
+    // 其余要求先建完那张单、在上方选中它再单独保存。
+    if (Number(this.data.planOrderCount) > 1) {
+      const unassigned = drafts.filter(d => !(Number(d.orderRef) >= 0));
+      if (unassigned.length) {
+        wx.showModal({
+          title: '有工票没选归属单',
+          content: '其中 ' + unassigned.length + ' 条工票还没指定算在哪张新单上（' + unassigned.slice(0, 3).map((d, k) => d.workerName + ' ' + d.processName).join('、') + '）。\n\n请在每行的「📄 归属」里选定，避免记错账。',
+          showCancel: false
+        });
+        return;
+      }
+      const foreign = drafts.filter(d => Number(d.orderRef) > 0);
+      if (foreign.length) {
+        wx.showModal({
+          title: '有工票属于其它新单',
+          content: '其中 ' + foreign.length + ' 条工票属于第 2 张及之后的新单（' + foreign.slice(0, 3).map(d => d.workerName + ' ' + d.processName).join('、') + '）。\n\n当前上方只能选中一张生产单。请先建完这些单、在上方选中对应那张，再回来保存这几行（其余行可以先删掉或先保存第 1 张的）。',
+          showCancel: false
+        });
+        return;
+      }
+    }
     // 一句话开工的工票：人工确认已选中新工单后才放行
-    if (this.data.planOrder && this.data.ticketsNeedOrder) {
+    if (Number(this.data.planOrderCount) > 0 && this.data.ticketsNeedOrder) {
       wx.showModal({
         title: '工票来自一句话开工',
         content: '请确认上方已选中刚建好的生产单（款号 ' + (order.styleNumber || '-') + '），颜色/数量与草稿一致。',
@@ -1328,7 +1515,14 @@ Page({
       }
     }
     this.setData({ saving: true });
-    // garment 按所选颜色对回订单 items；颜色为空用第一个 item 的 garment
+    // 工票的尺码明细要用"它所属那张单"的颜色/尺码配置来换算。
+    // 单张时取第 0 张；多单时按 orderRef 取对应那张（保存前已校验 orderRef 必 >=0 且为 0）。
+    const planColorsOf = d => {
+      const plans = this.data.planOrders || [];
+      const ref = Number(d && d.orderRef);
+      const idx = (Number.isInteger(ref) && ref >= 0 && plans[ref]) ? ref : 0;
+      return (plans[idx] && plans[idx].colors) || [];
+    };
     const garmentOf = color => {
       const items = order.garments || [];
       const hit = items.find(x => x.color === color);
@@ -1348,7 +1542,7 @@ Page({
                 orderId: order.id, processName: d.processName,
                 workerId: d.workerId, completedQuantity: d.quantity, unitPrice: d.unitPrice,
                 garment: garmentOf(d.color), color: d.color || '',
-                sizeDetails: ocrAi.buildTicketSizeDetails(d, this.data.planColors), workerName: d.workerName
+                sizeDetails: ocrAi.buildTicketSizeDetails(d, planColorsOf(d)), workerName: d.workerName
               }
             }
           });
@@ -1365,11 +1559,9 @@ Page({
       if (!fail) {
         // 完整成功：连新工单草稿一起清场，随时可以继续下一批语音录入（有失败行时保留现场便于重试）
         this.setData({
-          planOrder: null,
-          planColors: [],
-          styleNumberInput: '',
-          companyPickIndex: -1,
-          templatePickIndex: -1,
+          planOrders: [],
+          planOrderCount: 0,
+          planOrderLabels: [],
           ticketsNeedOrder: false
         });
       }
