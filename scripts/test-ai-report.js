@@ -460,7 +460,7 @@ group('T6h FEATURE_CATALOG / ASK_ROUTING_HINT');
   const cat = ocrAi.FEATURE_CATALOG || '';
   check('功能目录非空且成段组织', cat.length > 500 && cat.indexOf('《功能目录》') >= 0);
 
-  // 这 12 项都是老板最可能问的，任何一项在目录里找不到都说明目录漏了
+  // 这 13 项都是老板最可能问的，任何一项在目录里找不到都说明目录漏了
   const mustHave = [
     ['补录', '补录上月工单'],
     ['款号查重', '款号查重'],
@@ -473,7 +473,9 @@ group('T6h FEATURE_CATALOG / ASK_ROUTING_HINT');
     ['自定义导出', '自定义导出'],
     ['撤销记录', '撤销记录'],
     ['公司应收口径', '公司应收合计'],
-    ['状态取值', '只有「进行中」和「已完成」']
+    ['状态取值', '只有「进行中」和「已完成」'],
+    // 一句话开多单是后加的能力，目录不同步的话 AI 会答"没有这个功能"
+    ['一句话开多单', '一句话开多单']
   ];
   mustHave.forEach(pair => {
     check('目录必列：' + pair[0], cat.indexOf(pair[1]) >= 0);
@@ -483,6 +485,11 @@ group('T6h FEATURE_CATALOG / ASK_ROUTING_HINT');
   check('路由规则要求先判断问题类型', hint.indexOf('回答前先判断问题类型') >= 0);
   check('路由规则禁止编造按钮名', hint.indexOf('不得编造按钮名称') >= 0);
   check('路由规则要求目录没有就如实说没有', hint.indexOf('当前版本没有这个功能') >= 0);
+
+  // 多单能力的三条细节必须写进目录，否则 AI 会答"能做"但说不出怎么退出/怎么归属
+  check('目录写明一次最多 5 张', cat.indexOf('最多 5 张') >= 0);
+  check('目录写明中途退出队列保留', cat.indexOf('队列会保留') >= 0);
+  check('目录写明多单时工票要选归属', cat.indexOf('📄 归属') >= 0);
 
   // 两条路径都必须带上目录（云端 aiService 与客户端直连各走一个 buildReportUserPrompt）
   const askPrompt = ocrAi.buildReportUserPrompt('ask', '2026-11', '{}', '有没有补录功能');
