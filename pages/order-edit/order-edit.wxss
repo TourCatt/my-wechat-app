@@ -9,6 +9,8 @@
 .nav-title{flex:1;min-width:0;text-align:center;font-size:34rpx;font-weight:600;color:#FFFFFF;pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 8rpx}
 .nav-draft{flex-shrink:0;font-size:26rpx;color:#B85C19;background:#FDF3EB;padding:10rpx 22rpx;border-radius:24rpx}
 .nav-draft-hover{opacity:0.65}
+/* 批量建单进度条：只在批量模式下出现，非批量模式不占视觉 */
+.batch-bar{margin:0 12rpx 16rpx;padding:16rpx 20rpx;border-radius:16rpx;background:#FFF4E8;color:#B85C19;font-size:26rpx;line-height:1.4}
 
 .steps{display:flex;align-items:center;margin:10rpx 12rpx 30rpx}
 .step{color:#666666;text-align:center;min-width:96rpx}

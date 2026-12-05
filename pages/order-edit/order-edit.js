@@ -9,8 +9,39 @@ const GARMENTS = ['上衣', '裤子', '裙子', '外套', '其他'];
 const ALPHA_SIZES = ['5XS', '4XS', '3XS', '2XS', 'XS', 'S', 'M', 'L', 'XL', '2XL', '3XL', '4XL', '5XL'];
 // 新建工单草稿的本地存储键（图片存的是云端 fileID，草稿可跨次恢复）
 const DRAFT_KEY = 'order_edit_draft';
+// 批量建单队列的本地存储键：AI 一次拆出多张新单时，逐张建完自跳续下一张。
+// 与 DRAFT_KEY 互斥使用（见 afterNewReady 的优先级），否则批量建到一半退回走单张，
+// 会有一张草稿永远轮不到。
+const BATCH_KEY = 'order_edit_batch';
+// 批量自跳兜底上限：正常一队最多 5 张，累计自跳超过此数说明 cursor 没推进，必须断链防死循环
+const BATCH_MAX_HOPS = 8;
 // 补录回溯上限（月）：最多只允许补录 12 个月内的归属月
 const BACKFILL_MAX_MONTHS = 12;
+
+// 读取批量队列。返回 null 表示没有待建内容（不存在 / 结构损坏 / 已建完）。
+// 结构：{ createdAt, cursor, hops, auto, items: [draft...] }
+// cursor = 下一张要建的下标；items 里每项与单张草稿同构。
+function readBatchQueue() {
+  let raw = null;
+  try { raw = wx.getStorageSync(BATCH_KEY); } catch (e) { return null; }
+  if (!raw || !Array.isArray(raw.items) || !raw.items.length) return null;
+  const cursor = Number(raw.cursor);
+  if (!Number.isInteger(cursor) || cursor < 0) return null;
+  if (cursor >= raw.items.length) return null;
+  return {
+    createdAt: Number(raw.createdAt) || 0,
+    cursor: cursor,
+    hops: Number(raw.hops) || 0,
+    auto: raw.auto === true,
+    items: raw.items
+  };
+}
+function writeBatchQueue(q) {
+  try { wx.setStorageSync(BATCH_KEY, q); } catch (e) { /* 写入失败由调用方兜底提示 */ }
+}
+function clearBatchQueue() {
+  try { wx.removeStorageSync(BATCH_KEY); } catch (e) {}
+}
 
 // 'YYYY-MM' 合法性校验
 function isMonthKey(v) {
@@ -61,6 +92,10 @@ Page({
     orderIsBackfill: false,
     // 目标月已有生产单时的提醒文案（不拦死，仅提示）
     monthSettledHint: '',
+    // 批量建单：AI 拆出多张单后逐张建，本页显示"第 N / M 张"
+    batchActive: false,
+    batchIndex: 0,
+    batchTotal: 0,
     // 款号校准：歧义/手写字符的常驻人工核对提示（不阻断保存）
     styleNoHint: ''
   },
@@ -128,6 +163,8 @@ Page({
   // 右上角"保存草稿"：手动保存
   saveDraft() {
     if (this.data.isEdit) { wx.showToast({ title: '编辑模式无需草稿', icon: 'none' }); return; }
+    // 批量建单时草稿在队列里（BATCH_KEY），此时再写单张草稿会与队列互斥打架
+    if (this.data.batchActive) { wx.showToast({ title: '批量建单中，队列已自动保存', icon: 'none' }); return; }
     if (!this._hasDraftContent()) { wx.showToast({ title: '还没有可保存的内容', icon: 'none' }); return; }
     this._persistDraft();
     wx.showToast({ title: '草稿已保存' });
@@ -155,6 +192,25 @@ Page({
   // 自定义返回箭头：新建且有内容时询问"保存 / 不保存"，否则直接返回
   onBack() {
     if (this.data.isEdit) { wx.navigateBack(); return; }
+    // 批量建单：队列本身已经存着，退出不清队列，只告诉用户还差几张
+    if (this.data.batchActive) {
+      const q = readBatchQueue();
+      const done = q ? q.cursor : this.data.batchIndex;
+      const left = q ? (q.items.length - q.cursor) : (this.data.batchTotal - this.data.batchIndex);
+      wx.showModal({
+        title: '批量建单还没做完',
+        content: left > 0
+          ? ('已建 ' + done + ' 张，还有 ' + left + ' 张排队中。离开后下次进建单页会继续问你是否接着建。')
+          : '本批已全部建完。',
+        confirmText: '离开',
+        showCancel: false,
+        success: () => {
+          this._draftHandled = true;
+          wx.navigateBack();
+        }
+      });
+      return;
+    }
     if (this._hasDraftContent()) {
       wx.showModal({
         title: '保存草稿',
@@ -182,13 +238,26 @@ Page({
   // 兜底：胶囊返回 / 手势滑动 / 物理返回键绕过自定义箭头时，自动保存草稿不丢内容
   onUnload() {
     if (this.data.isEdit || this._draftHandled) return;
+    // 批量建单：队列里已经有后续内容，不能再把它降级成单张草稿（会丢批次）
+    if (this.data.batchActive) return;
     if (this._hasDraftContent()) this._persistDraft();
   },
-  // 新建模式、基础资料加载完成后：检测草稿并询问是否继续
+  // 新建模式、基础资料加载完成后：先看批量队列，再看单张草稿
   afterNewReady() {
     this.recalculateTotal();
     // 从列表页继承到补录月时，先提示该月是否已有单据（只提示不拦截）
     if (this.data.isBackfill && this.data.targetMonth) this._checkMonthOccupied(this.data.targetMonth);
+    // 优先级：批量队列 > 单张草稿。
+    // 两者同时存在时以队列为准——队列承载的是"一次拆出的 N 张单"，
+    // 丢掉它会连带丢失后面几张的款号/颜色；单张草稿是历史遗留，只提醒不自动恢复。
+    const queue = readBatchQueue();
+    if (queue) {
+      // auto=true 说明用户已经确认过"一路建到底"，自跳回来时不要再弹一次
+      // （否则 5 张单要连续确认 5 次，等于把自动化做回手工）
+      if (queue.auto) { this._loadBatchItem(queue); return; }
+      this._askResumeBatch(queue);
+      return;
+    }
     let draft = null;
     try { draft = wx.getStorageSync(DRAFT_KEY); } catch (e) {}
     if (draft && draft.form) {
@@ -204,7 +273,54 @@ Page({
       });
     }
   },
-  async _restoreDraft(draft) {
+  // 询问是否继续批量建单；每次进入建单页都会问（用户可能中途去忙别的）
+  _askResumeBatch(queue) {
+    const left = queue.items.length - queue.cursor;
+    const label = (it, i) => {
+      const sty = String((it && it.form && it.form.styleNumber) || '').trim();
+      return sty || ('第 ' + (i + 1) + ' 张');
+    };
+    const nextLabel = label(queue.items[queue.cursor], queue.cursor);
+    wx.showModal({
+      title: '还有 ' + left + ' 张工单待建',
+      content: '上次批量建单还剩 ' + left + ' 张（下一张：' + nextLabel + '）。是否继续？',
+      confirmText: '继续',
+      cancelText: '放弃这批',
+      success: (res) => {
+        if (res.confirm) { this._loadBatchItem(queue); return; }
+        // 放弃：清空队列。此时若还想单独建，用户可回 AI 页重新点单张通道
+        clearBatchQueue();
+        wx.showToast({ title: '已放弃这批待建工单', icon: 'none' });
+        let single = null;
+        try { single = wx.getStorageSync(DRAFT_KEY); } catch (e) {}
+        if (single && single.form) this._restoreDraft(single);
+      }
+    });
+  },
+  // 把队列当前项装进表单。队列 cursor 是"下一张要建的下标"，这里不改 cursor，
+  // 只有保存成功（_advanceBatch）才推进——否则中途退出会跳张。
+  _loadBatchItem(queue) {
+    const item = queue.items[queue.cursor];
+    if (!item || !item.form) {
+      clearBatchQueue();
+      wx.showToast({ title: '队列内容损坏，已清空', icon: 'none' });
+      return;
+    }
+    // auto=true 表示用户选了"一路建到底"，保存成功后自跳续下一张；
+    // 首次进入由 _askResumeBatch 确认，确认后即置 auto=true。
+    const nextQueue = Object.assign({}, queue, { auto: true, hops: Number(queue.hops) || 0 });
+    writeBatchQueue(nextQueue);
+    this.setData({
+      batchActive: true,
+      batchIndex: queue.cursor + 1,
+      batchTotal: queue.items.length
+    });
+    this._restoreDraft(item, { batchMode: true });
+  },
+  // opts.batchMode：来自批量队列的项。与单张草稿的差别只有两点——
+  // ① 不清 DRAFT_KEY（那是单张通道的），② batchActive 已在上层置好。
+  async _restoreDraft(draft, opts) {
+    const batchMode = !!(opts && opts.batchMode);
     // 归属月：草稿里的月份优先，但仍需过一遍范围校验（存档期间可能已跨月，导致草稿月份越界）
     const today = this.data.todayMonth || currentMonthKey();
     const min = this.data.minMonth || shiftMonthKey(today, -BACKFILL_MAX_MONTHS);
@@ -231,7 +347,63 @@ Page({
         this.setData({ imageUrlList: urls });
       }
     });
-    wx.showToast({ title: '草稿已恢复', icon: 'none' });
+    // 批量模式下这张是从队列里装的，提示要能区分"第 3 / 5 张"
+    if (batchMode) {
+      wx.showToast({ title: '第 ' + this.data.batchIndex + ' / ' + this.data.batchTotal + ' 张已载入', icon: 'none' });
+    } else {
+      wx.showToast({ title: '草稿已恢复', icon: 'none' });
+    }
+  },
+
+  // 批量建单：当前这张已落库 → 推进 cursor → 自跳续下一张，或收尾回 AI 页。
+  // 三条硬约束：
+  // ① cursor 单调递增，绝不回退（重复保存同一张不会把后面几张吞掉）
+  // ② hops 累计自跳次数，超 BATCH_MAX_HOPS 立即断链（防 cursor 因任何原因没推进时死循环）
+  // ③ 收尾必须清队列，否则下次进建单页还会弹"还有 0 张"
+  _advanceBatch(styleNumber) {
+    const queue = readBatchQueue();
+    if (!queue) {
+      // 队列已不在（例如被别处清掉）：当作普通新建收尾，别把用户困在这页
+      this.setData({ batchActive: false, batchIndex: 0, batchTotal: 0 });
+      wx.showToast({ title: '保存成功', icon: 'success' });
+      setTimeout(() => { wx.switchTab({ url: '/pages/ai-hub/ai-hub' }); }, 500);
+      return;
+    }
+    const nextCursor = queue.cursor + 1;
+    const hops = (Number(queue.hops) || 0) + 1;
+    const done = nextCursor;
+    const total = queue.items.length;
+    if (hops > BATCH_MAX_HOPS) {
+      clearBatchQueue();
+      this.setData({ batchActive: false, batchIndex: 0, batchTotal: 0 });
+      wx.showModal({
+        title: '批量建单已中止',
+        content: '连续跳转次数异常（已建 ' + done + ' / ' + total + ' 张），为避免死循环已清空剩余队列。已保存的工单都在，剩余张数请回 AI 页重新点批量建单。',
+        showCancel: false,
+        success: () => { wx.switchTab({ url: '/pages/ai-hub/ai-hub' }); }
+      });
+      return;
+    }
+    if (nextCursor >= total) {
+      clearBatchQueue();
+      this.setData({ batchActive: false, batchIndex: 0, batchTotal: 0 });
+      wx.showModal({
+        title: '批量建单完成',
+        content: '本批 ' + total + ' 张工单已全部保存。' + (styleNumber ? '\n最后一张：' + styleNumber : ''),
+        confirmText: '去 AI 页',
+        showCancel: false,
+        success: () => { wx.switchTab({ url: '/pages/ai-hub/ai-hub' }); }
+      });
+      return;
+    }
+    writeBatchQueue({
+      createdAt: queue.createdAt, cursor: nextCursor, hops: hops, auto: true, items: queue.items
+    });
+    wx.showToast({ title: '已建 ' + done + ' / ' + total + ' 张，续下一张', icon: 'none' });
+    setTimeout(() => {
+      // redirectTo 而非 navigateTo：建单页不能堆栈叠加，否则连开 5 张后返回要点 5 次
+      wx.redirectTo({ url: '/pages/order-edit/order-edit' });
+    }, 600);
   },
 
   async loadOptions() {
@@ -893,6 +1065,13 @@ Page({
         this._draftHandled = true; // 标记已正式保存，阻止随后 redirectTo→onUnload 把已落库订单又存回草稿
 
         wx.hideLoading();
+
+        // 批量建单：这张存好后推进 cursor，接着自跳建下一张；队列空了就回 AI 页。
+        // 不能走 redirectTo 到订单详情——那会把用户从批量流程里踢出去。
+        if (this.data.batchActive) {
+          this._advanceBatch(addData.styleNumber);
+          return true;
+        }
 
         wx.showToast({ title: '保存成功' });
         setTimeout(() => {
