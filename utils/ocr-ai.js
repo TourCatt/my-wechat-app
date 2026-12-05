@@ -850,9 +850,28 @@ function ticketMonthKey(v) {
     if (typeof v === 'object' && typeof v.getMonth === 'function') {
       return String(v.getFullYear()) + '-' + String(v.getMonth() + 1).padStart(2, '0');
     }
+    // 本身已是归档月份 'YYYY-MM'：直接认，不再要求有"日"。
+    // 补录功能上线后，工票的归属月来自订单 month 字段（如 '2026-11'），
+    // 没有日，走下面的 ISO 分支会返回空串，等于把补录票全部丢掉。
+    const ym = String(v).trim().match(/^(\d{4})-(\d{1,2})$/);
+    if (ym) {
+      const mo = Number(ym[2]);
+      return (mo >= 1 && mo <= 12) ? ym[1] + '-' + String(mo).padStart(2, '0') : '';
+    }
     const m2 = String(v).match(/(\d{4})-(\d{2})-\d{2}/);
     return m2 ? m2[1] + '-' + m2[2] : '';
   } catch (e) { return ''; }
+}
+
+// 订单归属月（'YYYY-MM'）：优先 month 字段，缺失/非法才退回 createDate 派生。
+// 与 buildOrdersBrief 内部同一口径，抽出来是为了让工票归属月跟着订单走——
+// 补录单的 createDate 是"录入那天"（今天），month 才是"算哪个月的工资"，两者不能混用。
+function orderMonthKey(o) {
+  if (!o || typeof o !== 'object') return '';
+  // month 是补录功能写入的归档月，权威值；缺失/非法才退回 createDate。
+  // 中间那层 ticketMonthKey(o.month) 兜住"month 存成 Date 对象"的历史数据；
+  // createDate 可能是 Date 对象（云端返回）或 ISO 字符串，统一交给 ticketMonthKey 解析。
+  return padMonthKey(o.month) || ticketMonthKey(o.month) || ticketMonthKey(o.createDate);
 }
 
 // 月份过滤：传 'YYYY-MM' 比全年月（避免 2025-12 与 2026-12 混为一谈），传 'MM' 仅比月（兼容旧调用）
@@ -867,8 +886,17 @@ function matchTicketMonth(monthKey, monthFilter) {
 function buildRecentTickets(tickets, orders, monthFilter, maxItems) {
   const cap = Number(maxItems) > 0 ? Math.floor(Number(maxItems)) : RECENT_TICKETS_MAX;
   const styleOf = {};
+  // 工票归属月 = 所属订单的 month，不是工票 createdAt 所在的月。
+  // 报表与工资（cloudfunctions/monthlySummary buildSummary）就是按订单 month 归月的：
+  // 先 where({month}) 取订单、再按 orderId 反查工票，工票自身没有月份字段。
+  // 补录单的工票是今天录的、归属月却在上个月，若仍按 createdAt 判月份，
+  // 查上月会漏掉这些票、查本月会把它们算进来，与工资口径直接打架。
+  const monthOf = {};
   (Array.isArray(orders) ? orders : []).forEach(o => {
-    if (o && o._id) styleOf[String(o._id)] = String(o.styleNumber || '');
+    if (!o || !o._id) return;
+    const oid = String(o._id);
+    styleOf[oid] = String(o.styleNumber || '');
+    monthOf[oid] = orderMonthKey(o);
   });
   const out = [];
   (Array.isArray(tickets) ? tickets : []).forEach(t => {
@@ -877,8 +905,10 @@ function buildRecentTickets(tickets, orders, monthFilter, maxItems) {
     if (!worker) return;
     if (out.length >= cap) return;
     const d = ticketDateShort(t.createdAt);
-    if (!matchTicketMonth(t.createdAt, monthFilter)) return;
-    out.push({
+    // 订单查不到（已删单的孤儿工票）才退回用工票自己的 createdAt，与旧行为一致
+    const ownMonth = monthOf[String(t.orderId || '')] || ticketMonthKey(t.createdAt);
+    if (!matchTicketMonth(ownMonth, monthFilter)) return;
+    const item = {
       d: d,
       worker: worker,
       process: String(t.processName || '').slice(0, 20),
@@ -886,7 +916,12 @@ function buildRecentTickets(tickets, orders, monthFilter, maxItems) {
       qty: Number(t.completedQuantity) || 0,
       subtotal: Math.round(Number(t.subtotal) * 100) / 100,
       style: styleOf[String(t.orderId || '')] || ''
-    });
+    };
+    // 补录票：d 是真实录入日，归属月与录入月不同，必须明写 m，
+    // 否则模型会把"11 月的活今天补录"答成"12 月做的"。
+    const recMonth = ticketMonthKey(t.createdAt);
+    if (ownMonth && ownMonth !== recMonth) item.m = ownMonth;
+    out.push(item);
   });
   return out;
 }
@@ -1239,7 +1274,8 @@ function directTestConnection(opts) {
 const REPORT_SYSTEM_PROMPT = [
   '你是制衣车间的工资数据助手。给你的是真实汇总数据（JSON），你只能依据这些数字回答，严禁编造或推算数据里没有的数字。',
   '面向不擅长看表的老板，用口语化中文，直接给结论。',
-  '数据里除按月汇总外，可能还有 recentTickets（近期工票明细：d 日期 MM-DD / worker 工人 / process 工序 / color 颜色 / qty 数量 / subtotal 金额 / style 款号）与 ordersBrief（生产单概要，按款号聚合：s 款号 / n 累计总件数 / m 月份明细数组）。涉及"某张单、某天、最近、按款号"的问题，依据这些明细回答。',
+  '数据里除按月汇总外，可能还有 recentTickets（近期工票明细：d 日期 MM-DD / worker 工人 / process 工序 / color 颜色 / qty 数量 / subtotal 金额 / style 款号 / m 归属月份 YYYY-MM，仅在归属月与录入月不一致时出现）与 ordersBrief（生产单概要，按款号聚合：s 款号 / n 累计总件数 / m 月份明细数组）。涉及"某张单、某天、最近、按款号"的问题，依据这些明细回答。',
+  'recentTickets 里的 d 是实际录入那天，m 在归属月与录入月不一致时出现（通常是事后补录），表示这活算在哪个月。有 m 的条目，回答"哪个月做的"要用 m，不要用 d 的月份；没有 m 的条目两者一致。',
   'ordersBrief 的 m 是月份明细数组，每项 m 归档月份（YYYY-MM）、q 该月件数、c 公司名、st 状态，已按月份从早到晚排好；同款号同月有多张单时 q 是该月合计件数。回答"某款号历史上哪几个月做过"时，按 m 的顺序逐月列出月份、件数、公司、状态，不要漏项、不要重新排序，也不要补 m 里没有的月份。款号已由程序统一了大小写、空格和横杠写法，直接按 s 的写法作答。',
   '注意：ordersBrief 是跨月的历史时间线，和"当前所选范围"的月度汇总不是同一口径。回答"本月/上月一共多少件、多少钱"这类问题时，用按月汇总里的数字，不要把 ordersBrief 的 q 或 n 加起来当成本月合计。',
   '状态只有"进行中"和"已完成"两种。已撤销或已删除的生产单不在数据范围内，问到时要明确说明"已撤销的单据不在当前数据里，无法列出"，不得编造不存在的单据，也不得用别的款号顶替。',
@@ -1610,7 +1646,7 @@ module.exports = {
   buildLocalChatHistory,
   buildOrderEditDraft, buildTicketSizeDetails, GARMENT_OPTIONS,
   fetchProviderModels, fetchServerModels, callAiService, slimReportAggregates, mergeRangeAggregates, buildRecentTickets, buildTodayChanges, matchName, mapTicketsToContext, formatAnomaliesText,
-  fitAggregatesToBudget, AGGREGATES_BUDGET_CHARS, RECENT_TICKETS_MAX, ticketMonthKey, matchTicketMonth,
+  fitAggregatesToBudget, AGGREGATES_BUDGET_CHARS, RECENT_TICKETS_MAX, ticketMonthKey, matchTicketMonth, orderMonthKey,
   buildOrdersBrief, ORDERS_BRIEF_MONTHS,
   fetchServerConfig, refreshAiConfig, getAiRuntime, getAiConfigSnapshot, getAiMode, setAiMode,
   chooseModelKey, getStoredModelKey, getStoredModelMeta, setStoredModelKey,

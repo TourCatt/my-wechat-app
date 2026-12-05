@@ -397,6 +397,47 @@ group('T6f buildOrdersBrief');
   check('非法月份（13 月）被丢弃', ocrAi.buildOrdersBrief([{ styleNumber: 'Z1', month: '2025-13', totalQuantity: 1 }], []).length === 0);
 }
 
+// ============ T6g 补录单的月份归属（AI 工作台按订单 month 归月） ============
+// 补录单的工票 createdAt 是录入当天，归属月却在过去。AI 若仍按 createdAt 判月份，
+// 查上月会漏掉这些票、查本月会把它们算进来，与报表/工资（按订单 month 归月）打架。
+group('T6g 补录单归属月');
+{
+  check('orderMonthKey 优先取 month 字段', ocrAi.orderMonthKey({ month: '2026-11', createDate: '2026-12-05T02:00:00Z' }) === '2026-11');
+  check('orderMonthKey 月份未补零也归一', ocrAi.orderMonthKey({ month: '2026-3' }) === '2026-03');
+  check('orderMonthKey 缺 month 退回 createDate', ocrAi.orderMonthKey({ createDate: '2026-11-20T00:00:00Z' }) === '2026-11');
+  check('orderMonthKey 全缺返回空串', ocrAi.orderMonthKey({}) === '' && ocrAi.orderMonthKey(null) === '');
+  check('ticketMonthKey 认已有归档月份 YYYY-MM', ocrAi.ticketMonthKey('2026-11') === '2026-11');
+  check('ticketMonthKey 归档月份补零', ocrAi.ticketMonthKey('2026-3') === '2026-03');
+  check('ticketMonthKey 非法月份返回空串', ocrAi.ticketMonthKey('2026-13') === '');
+
+  // 一张补录单：归属 2026-11，工票今天（2026-12-05）录入
+  const backfillOrder = { _id: 'ob', styleNumber: 'FRT0769', month: '2026-11', createDate: '2026-12-05T02:00:00Z' };
+  const normalOrder = { _id: 'on', styleNumber: 'XLG1', month: '2026-12', createDate: '2026-12-03T02:00:00Z' };
+  const bTickets = [
+    { workerName: '张三', orderId: 'ob', completedQuantity: 100, subtotal: 100, createdAt: '2026-12-05T02:00:00Z' },
+    { workerName: '李四', orderId: 'on', completedQuantity: 50, subtotal: 50, createdAt: '2026-12-03T02:00:00Z' }
+  ];
+  const bOrders = [backfillOrder, normalOrder];
+
+  const nov = ocrAi.buildRecentTickets(bTickets, bOrders, '2026-11');
+  check('查归属月能查到补录票', nov.length === 1 && nov[0].worker === '张三', JSON.stringify(nov));
+  check('补录票带 m 归属月', nov.length === 1 && nov[0].m === '2026-11');
+  check('补录票 d 仍是真实录入日', nov.length === 1 && nov[0].d === '12-05');
+
+  const dec = ocrAi.buildRecentTickets(bTickets, bOrders, '2026-12');
+  check('查本月不会把补录票算进来', dec.length === 1 && dec[0].worker === '李四', JSON.stringify(dec));
+  check('正常票不带 m（归属月与录入月一致）', dec.length === 1 && !('m' in dec[0]));
+
+  const allB = ocrAi.buildRecentTickets(bTickets, bOrders, '');
+  check('不过滤时两条都在', allB.length === 2);
+  check('补录票归属月不影响款号映射', allB.find(x => x.worker === '张三').style === 'FRT0769');
+
+  // 孤儿票（订单已删）：退回工票自己的 createdAt，与旧行为一致
+  const orphan = [{ workerName: '王五', orderId: 'gone', completedQuantity: 10, subtotal: 10, createdAt: '2026-11-08T02:00:00Z' }];
+  const orph = ocrAi.buildRecentTickets(orphan, bOrders, '2026-11');
+  check('孤儿票退回 createdAt 判月份', orph.length === 1 && orph[0].m === undefined);
+}
+
 console.log('');
 console.log('结果: ' + passed + ' 通过, ' + failed + ' 失败');
 process.exit(failed ? 1 : 0);

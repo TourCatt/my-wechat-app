@@ -704,19 +704,46 @@ Page({
     return all.slice(0, cap);
   },
 
-  // 取某月工票（只查该月区间，不做全表扫描）
-  async _fetchTicketsOfMonth(ym, maxRows) {
-    const parts = String(ym || '').split('-');
-    const y = Number(parts[0]);
-    const mo = Number(parts[1]);
-    if (!y || !mo || mo < 1 || mo > 12) return [];
-    const start = new Date(y, mo - 1, 1);
-    const end = new Date(y, mo, 1); // 12 月会自动进位到次年 1 月 1 日
+  // 按订单 id 批量取工票（每批 100 个 id，避免 in() 参数过长）
+  // 返回前统一按 createdAt 倒序重排：分批查询的原始顺序是"按订单批次的顺序"，
+  // 直接拼接会出现"最近录入的票被排到后面"，与页面呈现的"最近工票"语义不符。
+  //
+  // 每批都必须取满 cap，不能按"剩余额度"递减取。
+  // 批次是按 orderId 顺序切分的，与时间无关：若第一批就吃掉全部额度，
+  // 后面批次里今天刚录的补录票永远查不到——而这正是本次要修的场景。
+  // 代价是批次数 × cap 条候选（订单 250 张 = 3 批 = 最多 720 条），再排序取前 cap；
+  // 一个月工票量在这个数量级以内，且结果有 60s 缓存，可接受。
+  async _fetchTicketsOfOrders(orderIds, maxRows) {
+    const ids = (Array.isArray(orderIds) ? orderIds : []).map(x => String(x || '')).filter(Boolean);
+    if (!ids.length) return [];
+    const cap = Math.max(20, Math.floor(Number(maxRows) || ocrAi.RECENT_TICKETS_MAX));
     const db = dbUtils.getDb();
     const _ = db.command;
-    return this._fetchRecentTickets(() => db.collection('work_details')
-      .where({ isRevoked: false, createdAt: _.gte(start).and(_.lt(end)) })
-      .orderBy('createdAt', 'desc'), maxRows);
+    const all = [];
+    const CHUNK = 100;
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const chunk = ids.slice(i, i + CHUNK);
+      // 同一订单的 id 不会重复，分批之间也不会重叠，不需要再去重
+      const part = await this._fetchRecentTickets(() => db.collection('work_details')
+        .where({ isRevoked: false, orderId: _.in(chunk) })
+        .orderBy('createdAt', 'desc'), cap);
+      all.push(...part);
+    }
+    all.sort((a, b) => new Date(b && b.createdAt).getTime() - new Date(a && a.createdAt).getTime());
+    return all.slice(0, cap);
+  },
+
+  // 取某月工票：月份以【订单的 month】为准，不是工票 createdAt。
+  // 旧实现用 createdAt 区间，补录单（今天录、归属上月）会被整个漏掉，
+  // 而报表与工资是按订单 month 归月的（cloudfunctions/monthlySummary buildSummary），
+  // 两边口径必须一致，否则同一个问题 AI 和报表给出不同答案。
+  async _fetchTicketsOfMonth(ym, maxRows, orders) {
+    const key = /^\d{4}-\d{2}$/.test(String(ym || '')) ? String(ym) : '';
+    if (!key) return [];
+    const ids = (Array.isArray(orders) ? orders : [])
+      .filter(o => o && o._id && ocrAi.orderMonthKey(o) === key)
+      .map(o => String(o._id));
+    return this._fetchTicketsOfOrders(ids, maxRows);
   },
 
   // 按数据范围取汇总：本月 / 上月 / 全部（全部=逐月汇总合并）
@@ -730,16 +757,22 @@ Page({
     let ticketsRaw = [];
     let ordersAll = [];
     try {
-      const results = await Promise.all([
-        // 本月/上月只取该月工票；"全部"取最近一批（明细池上限 200，多取 40 条兜底剔除项）
-        range === 'all'
-          ? this._fetchRecentTickets(() => dbUtils.getDb().collection('work_details')
-              .where({ isRevoked: false }).orderBy('createdAt', 'desc'), ocrAi.RECENT_TICKETS_MAX + 40)
-          : this._fetchTicketsOfMonth(monthKey, ocrAi.RECENT_TICKETS_MAX + 40),
-        dbUtils.getAll(() => dbUtils.getDb().collection('production_orders').orderBy('createDate', 'desc'))
-      ]);
-      ticketsRaw = results[0] || [];
-      ordersAll = (results[1] && results[1].data) || [];
+      // 本月/上月的工票要靠"订单 month"反查 orderId，所以订单必须先到手，
+      // 不能再用工票 createdAt 的区间——补录单的 createdAt 是录入当天，不在归属月区间里。
+      // "全部"不存在这个依赖，两条查询并行，避免白等一轮。
+      if (range === 'all') {
+        const results = await Promise.all([
+          this._fetchRecentTickets(() => dbUtils.getDb().collection('work_details')
+            .where({ isRevoked: false }).orderBy('createdAt', 'desc'), ocrAi.RECENT_TICKETS_MAX + 40),
+          dbUtils.getAll(() => dbUtils.getDb().collection('production_orders').orderBy('createDate', 'desc'))
+        ]);
+        ticketsRaw = results[0] || [];
+        ordersAll = (results[1] && results[1].data) || [];
+      } else {
+        const ordersRes = await dbUtils.getAll(() => dbUtils.getDb().collection('production_orders').orderBy('createDate', 'desc'));
+        ordersAll = (ordersRes && ordersRes.data) || [];
+        ticketsRaw = await this._fetchTicketsOfMonth(monthKey, ocrAi.RECENT_TICKETS_MAX + 40, ordersAll);
+      }
     } catch (e) {
       console.warn('[ai-hub] 工票/生产单明细读取失败（汇总问答不受影响）:', e && e.message);
     }
