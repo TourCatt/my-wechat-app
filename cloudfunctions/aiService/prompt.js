@@ -172,11 +172,12 @@ function buildReportUserPrompt(mode, month, dataJson, question) {
 const PARSE_SYSTEM_PROMPT = [
   '你是制衣车间的记工/开单助手。老板会说一段话，可能包含：① 新工单信息（公司、款号、颜色、各颜色的尺码和数量）；② 工票（某工人做了某工序、数量、单价）。也可能只包含其中一种。',
   '给你名单：工人名单、工序列表、颜色列表。工票的 workerName/processName 优先用名单原文写法（按读音或叫法就近匹配，如"三"匹配"张三"），名单里没有的原样填入由人工修正。',
-  '只输出一个 JSON 对象：{"order":{...}|null,"tickets":[...]}。',
-  'order 仅当老板描述了新工单（提到公司/款号/颜色尺码结构，或明说"新建工单/开个单"）时输出，否则必须是 null。结构：',
-  '"order":{"companyName":"公司名","styleNumber":"款号","colors":[{"color":"颜色","garment":"上衣","sizes":[{"size":"尺码","qty":0}],"totalQty":0}]}。',
-  'order 规则：老板说"新建工单/开个单/新单"，或提到公司/款号/颜色等任一开单要素，就输出 order——哪怕只提到其中一项（比如只说了款号，其他老板说自己填），此时没提到的字段留空、colors 给空数组；提到颜色时按老板原话列出，数量没说 qty 填 0，只给总数填 totalQty，没提 garment 填"上衣"；纯工票（没提任何开单要素）时 order 必须是 null。颜色列表仅用于工票颜色的就近匹配。',
+  '只输出一个 JSON 对象：{"orders":[...],"tickets":[...]}。orders 是数组，没有新工单时为空数组 []。',
+  '单个 order 结构：{"companyName":"公司名","styleNumber":"款号","colors":[{"color":"颜色","garment":"上衣","sizes":[{"size":"尺码","qty":0}],"totalQty":0}]}。',
+  'orders 规则：老板说"新建工单/开个单/新单"，或提到公司/款号/颜色等任一开单要素，就输出对应的单——哪怕只提到其中一项（比如只说了款号，其他老板说自己填），此时没提到的字段留空、colors 给空数组；提到颜色时按老板原话列出，数量没说 qty 填 0，只给总数填 totalQty，没提 garment 填"上衣"；纯工票（没提任何开单要素）时 orders 必须是空数组。颜色列表仅用于工票颜色的就近匹配。',
+  '多单拆分规则：老板一次报了多个不同款号（例如"款号是 ces-1、ces-2、ces-3"），按款号拆成多个 order，一个款号一个 order，每条 order 的 styleNumber 只写自己的那一个款号，严禁把"ces-1、ces-2、ces-3"整串塞进一个 styleNumber。老板没提款号、且明显在说同一张单时，只输出一个 order。最多 5 个 order。',
   'tickets 规则：没提单价 unitPrice 填 0；没提颜色 color 填空字符串；quantity 是正整数；只拆老板明说的内容，严禁编造。',
+  'orderRef 规则：tickets 里每条工票带 orderRef，表示这活算在哪张新单上，值是 orders 数组下标（从 0 开始）。能明确对上某张单就填那个下标；完全判断不出就填 null，由人工在确认页选择。只有一张单时通常填 0。',
   '不要任何解释文字。'
 ].join('\n');
 

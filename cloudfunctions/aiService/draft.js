@@ -4,7 +4,8 @@
 // 两端行为一致性由 test-ai-draft.js 用同一份夹具交叉断言锁定，改动必须两端同步。
 
 // prompt 版本：改动 prompt.js 提示词时递增，评测报告与配对日志据此区分效果
-const PROMPT_VERSION = 4;
+// 5：一句话开工改为多单（order → orders 数组 + orderRef 归属），PARSE_SYSTEM_PROMPT 语义变更
+const PROMPT_VERSION = 5;
 
 // 会话 id 格式（前端生成：s + 时间戳36进制 + 随机段）
 const CHAT_SESSION_RE = /^s[a-z0-9]{6,32}$/;
@@ -283,10 +284,22 @@ function validateAnomalies(parsed) {
 }
 
 const MAX_TICKETS = 30;
+// 一句话最多拆几张开新单：单张 order 序列化约 150~200 字符，5 张也远低于提示词与 payload 上限
+const MAX_ORDERS = 5;
+
+// orderRef 归一化：只有落在 [0, orderCount) 的整数才算有效归属，其余一律 null（由人工在确认页选）
+// 注意：orderCount=0（纯工票，没有新单）时恒为 null，调用方不得据此推断归属。
+function normalizeOrderRef(v, orderCount) {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 0 || n >= orderCount) return null;
+  return n;
+}
 
 // 一句话拆票：LLM 草稿校验清洗（数量必须是正整数；单价非法归 0，由确认页标红必填）
-function validateTicketDrafts(parsed) {
+// orderCount：本次一起拆出的新单数量，用于校验 orderRef 越界（缺省 0 → 全部置 null）
+function validateTicketDrafts(parsed, orderCount) {
   if (!parsed || typeof parsed !== 'object') return { ok: false, reason: '不是对象' };
+  const count = Number.isInteger(orderCount) && orderCount > 0 ? orderCount : 0;
   const arr = Array.isArray(parsed.tickets) ? parsed.tickets : [];
   const out = [];
   arr.slice(0, MAX_TICKETS).forEach(t => {
@@ -303,7 +316,8 @@ function validateTicketDrafts(parsed) {
       color: String(t.color || '').trim().slice(0, 20),
       quantity: quantity,
       unitPrice: Number.isFinite(priceNum) && priceNum > 0 && priceNum < 1e5 ? Math.round(priceNum * 100) / 100 : 0,
-      remark: String(t.remark || '').trim().slice(0, 50)
+      remark: String(t.remark || '').trim().slice(0, 50),
+      orderRef: normalizeOrderRef(t.orderRef, count)
     });
   });
   if (!out.length) return { ok: false, reason: '没有拆出有效工票' };
@@ -334,46 +348,57 @@ function sanitizeClientHistory(history) {
   return out;
 }
 
-// 一句话开工：双段校验（order 为"口述的新工单草稿"，可为 null；tickets 规则同上）
+// 单张新工单草稿清洗：无效颜色行剔除；只要提到公司/款号/颜色任一开单要素就保留
+// （哪怕只说了款号，其他字段老板自己在确认页补）。返回 null 表示这张单整张无效。
+function _cleanOrder(rawOrder) {
+  if (!rawOrder || typeof rawOrder !== 'object') return null;
+  const colors = (Array.isArray(rawOrder.colors) ? rawOrder.colors : []).slice(0, 20).map(c => {
+    if (!c || typeof c !== 'object') return null;
+    const color = String(c.color || '').trim().slice(0, 20);
+    if (!color) return null;
+    const sizes = (Array.isArray(c.sizes) ? c.sizes : []).slice(0, 30).map(s => {
+      if (!s || typeof s !== 'object') return null;
+      const size = String(s.size || '').trim().slice(0, 12);
+      if (!size) return null;
+      const qty = Number(s.qty);
+      return { size: size, qty: Number.isInteger(qty) && qty > 0 ? qty : 0 };
+    }).filter(Boolean);
+    const totalQty = Number(c.totalQty);
+    const hasTotal = Number.isFinite(totalQty) && totalQty > 0;
+    if (!sizes.length && !hasTotal) return null; // 无效颜色行剔除（无尺码也无总数）
+    return {
+      color: color,
+      garment: String(c.garment || '').trim().slice(0, 12) || '上衣',
+      sizes: sizes,
+      totalQty: hasTotal ? totalQty : 0
+    };
+  }).filter(Boolean);
+  const companyName = String(rawOrder.companyName || '').trim().slice(0, 30);
+  const styleNumber = String(rawOrder.styleNumber || '').trim().slice(0, 30);
+  if (!companyName && !styleNumber && !colors.length) return null;
+  return { companyName: companyName, styleNumber: styleNumber, colors: colors };
+}
+
+// 一句话开工：三段校验（orders 为"口述的多张新工单草稿"，可为空数组；tickets 规则同上）
+// 兼容旧版模型输出：模型仍返回单个 order 对象时，当作只有一张单处理。
+// 返回 order 字段保留为 orders[0]（旧调用方零改动），orders 为新字段。
 function validateSentencePlan(parsed) {
   if (!parsed || typeof parsed !== 'object') return { ok: false, reason: '不是对象' };
-  const rawOrder = (parsed.order && typeof parsed.order === 'object') ? parsed.order : null;
-  let order = null;
-  if (rawOrder) {
-    const colors = (Array.isArray(rawOrder.colors) ? rawOrder.colors : []).slice(0, 20).map(c => {
-      if (!c || typeof c !== 'object') return null;
-      const color = String(c.color || '').trim().slice(0, 20);
-      if (!color) return null;
-      const sizes = (Array.isArray(c.sizes) ? c.sizes : []).slice(0, 30).map(s => {
-        if (!s || typeof s !== 'object') return null;
-        const size = String(s.size || '').trim().slice(0, 12);
-        if (!size) return null;
-        const qty = Number(s.qty);
-        return { size: size, qty: Number.isInteger(qty) && qty > 0 ? qty : 0 };
-      }).filter(Boolean);
-      const totalQty = Number(c.totalQty);
-      const hasTotal = Number.isFinite(totalQty) && totalQty > 0;
-      if (!sizes.length && !hasTotal) return null; // 无效颜色行剔除（无尺码也无总数）
-      return {
-        color: color,
-        garment: String(c.garment || '').trim().slice(0, 12) || '上衣',
-        sizes: sizes,
-        totalQty: hasTotal ? totalQty : 0
-      };
-    }).filter(Boolean);
-    const companyName = String(rawOrder.companyName || '').trim().slice(0, 30);
-    const styleNumber = String(rawOrder.styleNumber || '').trim().slice(0, 30);
-    // 放宽：只要提到公司/款号/颜色任一开单要素就保留草稿——哪怕只有款号，其他老板自己在确认页补
-    if (companyName || styleNumber || colors.length) {
-      order = { companyName: companyName, styleNumber: styleNumber, colors: colors };
-    }
-  }
-  const ticketsRes = validateTicketDrafts(parsed);
-  if (!order && !ticketsRes.ok) return { ok: false, reason: '没有拆出有效的新工单或工票' };
-  return { ok: true, order: order, tickets: ticketsRes.ok ? ticketsRes.tickets : [] };
+  const rawList = Array.isArray(parsed.orders)
+    ? parsed.orders
+    : ((parsed.order && typeof parsed.order === 'object') ? [parsed.order] : []);
+  const orders = rawList.slice(0, MAX_ORDERS).map(_cleanOrder).filter(Boolean);
+  const ticketsRes = validateTicketDrafts(parsed, orders.length);
+  if (!orders.length && !ticketsRes.ok) return { ok: false, reason: '没有拆出有效的新工单或工票' };
+  return {
+    ok: true,
+    orders: orders,
+    order: orders.length ? orders[0] : null,
+    tickets: ticketsRes.ok ? ticketsRes.tickets : []
+  };
 }
 
 module.exports = {
-  PROMPT_VERSION, isValidSessionId, formatAnomaliesText, sanitizeClientHistory, extractJson, normalizeSizeName, validateAndCleanDraft, draftDiff, orderToExpected, validateAnomalies, validateTicketDrafts, validateSentencePlan,
+  PROMPT_VERSION, isValidSessionId, formatAnomaliesText, sanitizeClientHistory, extractJson, normalizeSizeName, validateAndCleanDraft, draftDiff, orderToExpected, validateAnomalies, validateTicketDrafts, validateSentencePlan, normalizeOrderRef, MAX_ORDERS,
   SLIM_MAX_ITEMS, SLIM_MAX_TEXT, findOcrEntries, rawBoxOf, toSlimItems, dimsOfPayload, payloadToSlim
 };

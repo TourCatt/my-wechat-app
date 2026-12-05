@@ -483,7 +483,7 @@ async function handleParseSentence(evt, env) {
     console.warn('[aiService] parseSentence 输出不可用', String(answer || '').slice(0, 120))
     return { success: false, error: 'AI 未能拆出有效内容，试着说得更明确些，或改用手动录入' }
   }
-  return { success: true, data: { order: cleaned.order, tickets: cleaned.tickets, meta: { model: resolved.key, provider: resolved.provider } } }
+  return { success: true, data: { order: cleaned.order, orders: cleaned.orders, tickets: cleaned.tickets, meta: { model: resolved.key, provider: resolved.provider } } }
 }
 
 // ===== 准确率评测（云端测试面板手动触发，仅 ADMIN_OPENIDS）=====

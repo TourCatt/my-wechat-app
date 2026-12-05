@@ -129,6 +129,18 @@ group('T4 matchName / mapTicketsToContext');
     [{ workerName: '王五', processName: '裁剪', quantity: 1 }], ctx
   )[0].workerId === '');
   check('空输入安全', ocrAi.mapTicketsToContext(null, ctx).length === 0);
+  check('orderRef 透传（多单归属）', ocrAi.mapTicketsToContext(
+    [{ workerName: '张三', processName: '裁剪', quantity: 1, orderRef: 2 }], ctx
+  )[0].orderRef === 2);
+  check('orderRef 缺省/非法一律 -1（页面强制手选）', (() => {
+    const r = ocrAi.mapTicketsToContext([
+      { workerName: '张三', processName: '裁剪', quantity: 1 },
+      { workerName: '张三', processName: '裁剪', quantity: 1, orderRef: null },
+      { workerName: '张三', processName: '裁剪', quantity: 1, orderRef: -3 },
+      { workerName: '张三', processName: '裁剪', quantity: 1, orderRef: 'x' }
+    ], ctx);
+    return r.every(x => x.orderRef === -1);
+  })());
 }
 
 // ============ T5 prompt 构建 ============

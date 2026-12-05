@@ -100,7 +100,7 @@ function slimOcrPayload(data, dimsPrefer) {
 
 // ===== Prompt 与草稿校验（与 aiService/{prompt.js,draft.js} 镜像，直连模式在本机执行）=====
 // 改动提示词时须与 aiService/draft.js 的 PROMPT_VERSION 同步递增（测试锁定两端相等）
-const PROMPT_VERSION = 4;
+const PROMPT_VERSION = 5;
 
 const SYSTEM_PROMPT = [
   '你是制衣/服装车间生产单据的结构化助手。输入是单据 OCR 识别出的文字（可能带识别噪声），单据上常见：公司名、款号、总件数、单价，以及按颜色分组的尺码数量表（表头为尺码，行首为颜色或"订单/总数"等）。',
@@ -1114,6 +1114,7 @@ function formatAnomaliesText(anomalies) {
 }
 
 // tickets: 服务端 validateTicketDrafts 产出的草稿；ctx: {workers:[{id,name}], processes:[names], colors:[names]}
+// orderRef 原样带出（多单批量建单时用它把工票挂到第 N 张新单上；-1 表示"未指定/无效"，由确认页人工选）
 function mapTicketsToContext(tickets, ctx) {
   const c = ctx || {};
   const workerNames = (c.workers || []).map(w => String(typeof w === 'string' ? w : (w && w.name) || '')).filter(Boolean);
@@ -1125,6 +1126,11 @@ function mapTicketsToContext(tickets, ctx) {
     const workerIdx = workerNames.indexOf(wm.value);
     const pm = matchName(t && t.processName, processes);
     const cm = matchName(t && t.color, colors);
+    // 只认非负整数；越界/缺省一律 -1（页面据此显示"未指定归属单"并强制手选）
+    // 注意 Number(null)===0、Number('')===0，必须先排掉空值，否则"没给"会被误判成"挂第 0 张单"
+    const rawRef = (t && t.orderRef);
+    const hasRef = rawRef !== null && rawRef !== undefined && rawRef !== '';
+    const refNum = hasRef ? Number(rawRef) : NaN;
     return {
       workerId: workerIdx >= 0 ? (workerIds[workerIdx] || '') : '',
       workerName: wm.value,
@@ -1135,7 +1141,8 @@ function mapTicketsToContext(tickets, ctx) {
       colorMatch: cm.match,
       quantity: Number((t && t.quantity) || 0),
       unitPrice: Number((t && t.unitPrice) || 0),
-      remark: String((t && t.remark) || '').slice(0, 50)
+      remark: String((t && t.remark) || '').slice(0, 50),
+      orderRef: (Number.isInteger(refNum) && refNum >= 0) ? refNum : -1
     };
   });
 }
@@ -1382,13 +1389,15 @@ function buildReportUserPrompt(mode, month, dataJson, question) {
   return head + '\n\n请生成一段 200 字以内的本月解读：工资总额与人均、值得注意的异常、建议关注的工序。';
 }
 
-const PARSE_SYSTEM_PROMPT = [  '你是制衣车间的记工/开单助手。老板会说一段话，可能包含：① 新工单信息（公司、款号、颜色、各颜色的尺码和数量）；② 工票（某工人做了某工序、数量、单价）。也可能只包含其中一种。',
+const PARSE_SYSTEM_PROMPT = [
+  '你是制衣车间的记工/开单助手。老板会说一段话，可能包含：① 新工单信息（公司、款号、颜色、各颜色的尺码和数量）；② 工票（某工人做了某工序、数量、单价）。也可能只包含其中一种。',
   '给你名单：工人名单、工序列表、颜色列表。工票的 workerName/processName 优先用名单原文写法（按读音或叫法就近匹配，如"三"匹配"张三"），名单里没有的原样填入由人工修正。',
-  '只输出一个 JSON 对象：{"order":{...}|null,"tickets":[...]}。',
-  'order 仅当老板描述了新工单（提到公司/款号/颜色尺码结构，或明说"新建工单/开个单"）时输出，否则必须是 null。结构：',
-  '"order":{"companyName":"公司名","styleNumber":"款号","colors":[{"color":"颜色","garment":"上衣","sizes":[{"size":"尺码","qty":0}],"totalQty":0}]}。',
-  'order 规则：老板说"新建工单/开个单/新单"，或提到公司/款号/颜色等任一开单要素，就输出 order——哪怕只提到其中一项（比如只说了款号，其他老板说自己填），此时没提到的字段留空、colors 给空数组；提到颜色时按老板原话列出，数量没说 qty 填 0，只给总数填 totalQty，没提 garment 填"上衣"；纯工票（没提任何开单要素）时 order 必须是 null。颜色列表仅用于工票颜色的就近匹配。',
+  '只输出一个 JSON 对象：{"orders":[...],"tickets":[...]}。orders 是数组，没有新工单时为空数组 []。',
+  '单个 order 结构：{"companyName":"公司名","styleNumber":"款号","colors":[{"color":"颜色","garment":"上衣","sizes":[{"size":"尺码","qty":0}],"totalQty":0}]}。',
+  'orders 规则：老板说"新建工单/开个单/新单"，或提到公司/款号/颜色等任一开单要素，就输出对应的单——哪怕只提到其中一项（比如只说了款号，其他老板说自己填），此时没提到的字段留空、colors 给空数组；提到颜色时按老板原话列出，数量没说 qty 填 0，只给总数填 totalQty，没提 garment 填"上衣"；纯工票（没提任何开单要素）时 orders 必须是空数组。颜色列表仅用于工票颜色的就近匹配。',
+  '多单拆分规则：老板一次报了多个不同款号（例如"款号是 ces-1、ces-2、ces-3"），按款号拆成多个 order，一个款号一个 order，每条 order 的 styleNumber 只写自己的那一个款号，严禁把"ces-1、ces-2、ces-3"整串塞进一个 styleNumber。老板没提款号、且明显在说同一张单时，只输出一个 order。最多 5 个 order。',
   'tickets 规则：没提单价 unitPrice 填 0；没提颜色 color 填空字符串；quantity 是正整数；只拆老板明说的内容，严禁编造。',
+  'orderRef 规则：tickets 里每条工票带 orderRef，表示这活算在哪张新单上，值是 orders 数组下标（从 0 开始）。能明确对上某张单就填那个下标；完全判断不出就填 null，由人工在确认页选择。只有一张单时通常填 0。',
   '不要任何解释文字。'
 ].join('\n');
 
@@ -1412,9 +1421,22 @@ function validateAnomalies(parsed) {
   return { ok: true, anomalies: out };
 }
 
+// 一句话最多拆几张开新单（与 aiService/draft.js 的 MAX_ORDERS 一致，测试锁定）
+const MAX_ORDERS = 5;
+
+// orderRef 归一化：只有落在 [0, orderCount) 的整数才算有效归属，其余一律 null（由人工在确认页选）
+// 注意：orderCount=0（纯工票，没有新单）时恒为 null，调用方不得据此推断归属。
+function normalizeOrderRef(v, orderCount) {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 0 || n >= orderCount) return null;
+  return n;
+}
+
 // 一句话拆票草稿校验（与 aiService/draft.js 同义）
-function validateTicketDrafts(parsed) {
+// orderCount：本次一起拆出的新单数量，用于校验 orderRef 越界（缺省 0 → 全部置 null）
+function validateTicketDrafts(parsed, orderCount) {
   if (!parsed || typeof parsed !== 'object') return { ok: false, reason: '不是对象' };
+  const count = Number.isInteger(orderCount) && orderCount > 0 ? orderCount : 0;
   const arr = Array.isArray(parsed.tickets) ? parsed.tickets : [];
   const out = [];
   arr.slice(0, 30).forEach(t => {
@@ -1431,50 +1453,61 @@ function validateTicketDrafts(parsed) {
       color: String(t.color || '').trim().slice(0, 20),
       quantity: quantity,
       unitPrice: Number.isFinite(priceNum) && priceNum > 0 && priceNum < 1e5 ? Math.round(priceNum * 100) / 100 : 0,
-      remark: String(t.remark || '').trim().slice(0, 50)
+      remark: String(t.remark || '').trim().slice(0, 50),
+      orderRef: normalizeOrderRef(t.orderRef, count)
     });
   });
   if (!out.length) return { ok: false, reason: '没有拆出有效工票' };
   return { ok: true, tickets: out };
 }
 
-// 一句话开工双段校验（与 aiService/draft.js 同义）：order 为口述的新工单草稿，可为 null
+// 单张新工单草稿清洗（与 aiService/draft.js 的 _cleanOrder 逐字同义）：
+// 无效颜色行剔除；只要提到公司/款号/颜色任一开单要素就保留，返回 null 表示整张无效。
+function _cleanOrder(rawOrder) {
+  if (!rawOrder || typeof rawOrder !== 'object') return null;
+  const colors = (Array.isArray(rawOrder.colors) ? rawOrder.colors : []).slice(0, 20).map(c => {
+    if (!c || typeof c !== 'object') return null;
+    const color = String(c.color || '').trim().slice(0, 20);
+    if (!color) return null;
+    const sizes = (Array.isArray(c.sizes) ? c.sizes : []).slice(0, 30).map(s => {
+      if (!s || typeof s !== 'object') return null;
+      const size = String(s.size || '').trim().slice(0, 12);
+      if (!size) return null;
+      const qty = Number(s.qty);
+      return { size: size, qty: Number.isInteger(qty) && qty > 0 ? qty : 0 };
+    }).filter(Boolean);
+    const totalQty = Number(c.totalQty);
+    const hasTotal = Number.isFinite(totalQty) && totalQty > 0;
+    if (!sizes.length && !hasTotal) return null;
+    return {
+      color: color,
+      garment: String(c.garment || '').trim().slice(0, 12) || '上衣',
+      sizes: sizes,
+      totalQty: hasTotal ? totalQty : 0
+    };
+  }).filter(Boolean);
+  const companyName = String(rawOrder.companyName || '').trim().slice(0, 30);
+  const styleNumber = String(rawOrder.styleNumber || '').trim().slice(0, 30);
+  if (!companyName && !styleNumber && !colors.length) return null;
+  return { companyName: companyName, styleNumber: styleNumber, colors: colors };
+}
+
+// 一句话开工三段校验（与 aiService/draft.js 同义）：orders 为口述的多张新工单草稿，可为空数组。
+// 兼容旧版模型输出（单个 order 对象）；返回 order 保留为 orders[0]，旧调用方零改动。
 function validateSentencePlan(parsed) {
   if (!parsed || typeof parsed !== 'object') return { ok: false, reason: '不是对象' };
-  const rawOrder = (parsed.order && typeof parsed.order === 'object') ? parsed.order : null;
-  let order = null;
-  if (rawOrder) {
-    const colors = (Array.isArray(rawOrder.colors) ? rawOrder.colors : []).slice(0, 20).map(c => {
-      if (!c || typeof c !== 'object') return null;
-      const color = String(c.color || '').trim().slice(0, 20);
-      if (!color) return null;
-      const sizes = (Array.isArray(c.sizes) ? c.sizes : []).slice(0, 30).map(s => {
-        if (!s || typeof s !== 'object') return null;
-        const size = String(s.size || '').trim().slice(0, 12);
-        if (!size) return null;
-        const qty = Number(s.qty);
-        return { size: size, qty: Number.isInteger(qty) && qty > 0 ? qty : 0 };
-      }).filter(Boolean);
-      const totalQty = Number(c.totalQty);
-      const hasTotal = Number.isFinite(totalQty) && totalQty > 0;
-      if (!sizes.length && !hasTotal) return null;
-      return {
-        color: color,
-        garment: String(c.garment || '').trim().slice(0, 12) || '上衣',
-        sizes: sizes,
-        totalQty: hasTotal ? totalQty : 0
-      };
-    }).filter(Boolean);
-    const companyName = String(rawOrder.companyName || '').trim().slice(0, 30);
-    const styleNumber = String(rawOrder.styleNumber || '').trim().slice(0, 30);
-    // 放宽：只要提到公司/款号/颜色任一开单要素就保留草稿——哪怕只有款号，其他老板自己在确认页补
-    if (companyName || styleNumber || colors.length) {
-      order = { companyName: companyName, styleNumber: styleNumber, colors: colors };
-    }
-  }
-  const ticketsRes = validateTicketDrafts(parsed);
-  if (!order && !ticketsRes.ok) return { ok: false, reason: '没有拆出有效的新工单或工票' };
-  return { ok: true, order: order, tickets: ticketsRes.ok ? ticketsRes.tickets : [] };
+  const rawList = Array.isArray(parsed.orders)
+    ? parsed.orders
+    : ((parsed.order && typeof parsed.order === 'object') ? [parsed.order] : []);
+  const orders = rawList.slice(0, MAX_ORDERS).map(_cleanOrder).filter(Boolean);
+  const ticketsRes = validateTicketDrafts(parsed, orders.length);
+  if (!orders.length && !ticketsRes.ok) return { ok: false, reason: '没有拆出有效的新工单或工票' };
+  return {
+    ok: true,
+    orders: orders,
+    order: orders.length ? orders[0] : null,
+    tickets: ticketsRes.ok ? ticketsRes.tickets : []
+  };
 }
 
 const GARMENT_OPTIONS = ['上衣', '裤子', '裙子', '外套', '其他'];
@@ -1688,7 +1721,7 @@ function directParse(opts) {
       const parsed = extractJson(r.content);
       const cleaned = parsed ? validateSentencePlan(parsed) : null;
       if (!cleaned || !cleaned.ok) return { success: false, error: 'AI 未能拆出有效内容，试着说得更明确些' };
-      return { success: true, data: { order: cleaned.order, tickets: cleaned.tickets, meta: { model: o.modelKey } } };
+      return { success: true, data: { order: cleaned.order, orders: cleaned.orders, tickets: cleaned.tickets, meta: { model: o.modelKey } } };
     });
 }
 
@@ -1724,7 +1757,7 @@ module.exports = {
   directModelLabel, providerOf, maskKey, directTestConnection, directExtract, endpointOf,
   getCustomProviders, saveCustomProvider, removeCustomProvider,
   REPORT_SYSTEM_PROMPT, FEATURE_CATALOG, ASK_ROUTING_HINT, buildReportUserPrompt, PARSE_SYSTEM_PROMPT, buildParseUserPrompt,
-  validateAnomalies, validateTicketDrafts, validateSentencePlan, directChat, directParse,
+  validateAnomalies, validateTicketDrafts, validateSentencePlan, normalizeOrderRef, MAX_ORDERS, directChat, directParse,
   buildLocalChatHistory,
   buildOrderEditDraft, buildTicketSizeDetails, GARMENT_OPTIONS,
   fetchProviderModels, fetchServerModels, callAiService, slimReportAggregates, mergeRangeAggregates, buildRecentTickets, buildTodayChanges, matchName, mapTicketsToContext, formatAnomaliesText,

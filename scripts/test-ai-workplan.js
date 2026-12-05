@@ -42,6 +42,7 @@ group('T1 validateSentencePlan');
     tickets: [{ workerName: '张三', processName: '裁剪', quantity: 10 }]
   });
   check('纯工票（order=null）通过', c2.ok === true && c2.order === null && c2.tickets.length === 1);
+  check('纯工票时 orders 为空数组、orderRef 恒为 null', c2.orders.length === 0 && c2.tickets[0].orderRef === null);
   check('颜色无尺码无总数 → 无效颜色行剔除，极简工单保留（colors 空）', (() => {
     const r = draft.validateSentencePlan({ order: { companyName: 'x', colors: [{ color: '黑' }] }, tickets: [] });
     return r.ok === true && r.order && r.order.styleNumber === '' && r.order.colors.length === 0;
@@ -53,6 +54,64 @@ group('T1 validateSentencePlan');
   check('全空拒绝', draft.validateSentencePlan({ order: null, tickets: [] }).ok === false);
   check('非对象拒绝', draft.validateSentencePlan('x').ok === false);
   check('缺款号允许（老板自己补）', draft.validateSentencePlan(JSON.parse(JSON.stringify(spokenPlan))).order.styleNumber === '');
+}
+
+// ============ T1b 多张新单（orders 数组） ============
+group('T1b validateSentencePlan 多单');
+{
+  const three = {
+    orders: [
+      { companyName: '上尚', styleNumber: 'ces-1', colors: [] },
+      { companyName: '上尚', styleNumber: 'ces-2', colors: [] },
+      { companyName: '上尚', styleNumber: 'ces-3', colors: [] }
+    ],
+    tickets: []
+  };
+  const r = draft.validateSentencePlan(three);
+  check('三张单全保留', r.ok === true && r.orders.length === 3);
+  check('款号各自独立不串联', r.orders.map(o => o.styleNumber).join(',') === 'ces-1,ces-2,ces-3');
+  check('order 兼容字段 = orders[0]', r.order && r.order.styleNumber === 'ces-1');
+
+  // 超过上限截断到 MAX_ORDERS
+  const many = { orders: Array.from({ length: 8 }, (_, i) => ({ styleNumber: 'S' + i })), tickets: [] };
+  const rm = draft.validateSentencePlan(many);
+  check('超 5 张截断到 MAX_ORDERS', rm.orders.length === draft.MAX_ORDERS && draft.MAX_ORDERS === 5);
+  check('截断保留前 5 张顺序', rm.orders.map(o => o.styleNumber).join(',') === 'S0,S1,S2,S3,S4');
+
+  // 无效单被剔除，但不影响其它单
+  const mixed = { orders: [{ styleNumber: '' }, { styleNumber: 'OK-1' }], tickets: [] };
+  const rmx = draft.validateSentencePlan(mixed);
+  check('无效单剔除后只留有效单', rmx.orders.length === 1 && rmx.orders[0].styleNumber === 'OK-1');
+
+  // 兼容旧版单 order 对象
+  const legacy = draft.validateSentencePlan({ order: { styleNumber: 'LEG-1' }, tickets: [] });
+  check('旧版单个 order 对象兼容（orders 长度 1）', legacy.ok === true && legacy.orders.length === 1 && legacy.order.styleNumber === 'LEG-1');
+
+  // orderRef 归属
+  const withRef = draft.validateSentencePlan({
+    orders: [{ styleNumber: 'A-1' }, { styleNumber: 'A-2' }],
+    tickets: [
+      { workerName: '张三', processName: '裁剪', quantity: 10, orderRef: 1 },
+      { workerName: '李四', processName: '平车', quantity: 5, orderRef: 9 },
+      { workerName: '王五', processName: '打边', quantity: 5 },
+      { workerName: '赵六', processName: '整烫', quantity: 5, orderRef: '1' }
+    ]
+  });
+  check('orderRef 合法值保留', withRef.tickets[0].orderRef === 1);
+  check('orderRef 越界置 null', withRef.tickets[1].orderRef === null);
+  check('orderRef 缺省置 null（不给默认值）', withRef.tickets[2].orderRef === null);
+  check('orderRef 字符串数字归一化为整数', withRef.tickets[3].orderRef === 1);
+
+  // 纯工票时 orderRef 全部 null（orderCount=0）
+  check('纯工票 orderRef 恒 null', draft.validateSentencePlan({
+    tickets: [{ workerName: '张三', processName: '裁剪', quantity: 1, orderRef: 0 }]
+  }).tickets[0].orderRef === null);
+
+  // normalizeOrderRef 单元
+  check('normalizeOrderRef 负数 → null', draft.normalizeOrderRef(-1, 3) === null);
+  check('normalizeOrderRef 小数 → null', draft.normalizeOrderRef(1.5, 3) === null);
+  check('normalizeOrderRef 边界 orderCount-1 保留', draft.normalizeOrderRef(2, 3) === 2);
+  check('normalizeOrderRef orderCount=0 → null', draft.normalizeOrderRef(0, 0) === null);
 }
 
 // ============ T2 建单页草稿生成 ============
@@ -117,12 +176,14 @@ group('T4 validateSentencePlan 镜像一致性');
     spokenPlan,
     { tickets: [{ workerName: '张三', processName: '裁剪', quantity: 10 }] },
     { order: { companyName: 'x', colors: [{ color: '黑' }] }, tickets: [] },
+    { orders: [{ styleNumber: 'A-1' }, { styleNumber: 'A-2' }], tickets: [{ workerName: '张三', processName: '裁剪', quantity: 3, orderRef: 1 }] },
+    { orders: Array.from({ length: 8 }, (_, i) => ({ styleNumber: 'S' + i })), tickets: [] },
     null,
     '垃圾'
   ];
   let same = samples.every(s => JSON.stringify(draft.validateSentencePlan(s)) === JSON.stringify(ocrAi.validateSentencePlan(s)));
-  check('五组样本两端输出一致', same);
-  check('PROMPT_VERSION 已升级为 4', draft.PROMPT_VERSION === 4 && ocrAi.PROMPT_VERSION === 4);
+  check('七组样本两端输出一致（含多单/截断）', same);
+  check('PROMPT_VERSION 已升级为 5（多单语义变更）', draft.PROMPT_VERSION === 5 && ocrAi.PROMPT_VERSION === 5);
 }
 
 // ============ T9 云端钥匙串合并（envWithDbKeys） ============
