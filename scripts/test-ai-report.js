@@ -438,6 +438,58 @@ group('T6g 补录单归属月');
   check('孤儿票退回 createdAt 判月份', orph.length === 1 && orph[0].m === undefined);
 }
 
+// ============ T6h 功能目录（老板问"有没有 XX 功能"） ============
+// 目录是人手写的，最容易死在"代码改了目录没改"和"两端漂移"。这里把三件事锁死：
+// ① 关键功能必须列在目录里（删了或写漏了，AI 就会说"没有这个功能"）；
+// ② 路由规则只在 ask 模式注入，insight/anomaly 是纯数据任务不能被目录污染；
+// ③ 客户端与云端两套提示词逐字一致。
+group('T6h FEATURE_CATALOG / ASK_ROUTING_HINT');
+{
+  const cat = ocrAi.FEATURE_CATALOG || '';
+  check('功能目录非空且成段组织', cat.length > 500 && cat.indexOf('《功能目录》') >= 0);
+
+  // 这 12 项都是老板最可能问的，任何一项在目录里找不到都说明目录漏了
+  const mustHave = [
+    ['补录', '补录上月工单'],
+    ['款号查重', '款号查重'],
+    ['删除拦截', '删除拦截'],
+    ['已报工下限', '不能改小'],
+    ['计件计时', '计件/计时'],
+    ['冲正删除', '冲正删除'],
+    ['杂费', '加杂费'],
+    ['导出', '导出报表'],
+    ['自定义导出', '自定义导出'],
+    ['撤销记录', '撤销记录'],
+    ['公司应收口径', '公司应收合计'],
+    ['状态取值', '只有「进行中」和「已完成」']
+  ];
+  mustHave.forEach(pair => {
+    check('目录必列：' + pair[0], cat.indexOf(pair[1]) >= 0);
+  });
+
+  const hint = ocrAi.ASK_ROUTING_HINT || '';
+  check('路由规则要求先判断问题类型', hint.indexOf('回答前先判断问题类型') >= 0);
+  check('路由规则禁止编造按钮名', hint.indexOf('不得编造按钮名称') >= 0);
+  check('路由规则要求目录没有就如实说没有', hint.indexOf('当前版本没有这个功能') >= 0);
+
+  // 两条路径都必须带上目录（云端 aiService 与客户端直连各走一个 buildReportUserPrompt）
+  const askPrompt = ocrAi.buildReportUserPrompt('ask', '2026-11', '{}', '有没有补录功能');
+  check('ask 模式注入功能目录', askPrompt.indexOf('《功能目录》') >= 0);
+  check('ask 模式注入路由规则', askPrompt.indexOf('回答前先判断问题类型') >= 0);
+  check('ask 模式保留原问题', askPrompt.indexOf('有没有补录功能') >= 0);
+  const insightPrompt = ocrAi.buildReportUserPrompt('insight', '2026-11', '{}', '');
+  check('insight 模式不带功能目录', insightPrompt.indexOf('《功能目录》') < 0);
+  const anomalyPrompt = ocrAi.buildReportUserPrompt('anomaly', '2026-11', '{}', '');
+  check('anomaly 模式不带功能目录', anomalyPrompt.indexOf('《功能目录》') < 0);
+
+  // 两端逐字一致：云端 prompt.js 是直连镜像的手抄副本
+  check('FEATURE_CATALOG 两端逐字一致', prompt.FEATURE_CATALOG === cat);
+  check('ASK_ROUTING_HINT 两端逐字一致', prompt.ASK_ROUTING_HINT === hint);
+  check('ask 模式 user prompt 两端逐字一致',
+    prompt.buildReportUserPrompt('ask', '2026-11', '{"a":1}', '有没有补录功能')
+    === ocrAi.buildReportUserPrompt('ask', '2026-11', '{"a":1}', '有没有补录功能'));
+}
+
 console.log('');
 console.log('结果: ' + passed + ' 通过, ' + failed + ' 失败');
 process.exit(failed ? 1 : 0);

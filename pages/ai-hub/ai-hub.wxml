@@ -116,6 +116,7 @@
       <text class="chip" data-preset="__insight__" bindtap="sendChat">📊 总结数据</text>
       <text class="chip" data-preset="__anomaly__" bindtap="sendChat">⚠️ 查录错</text>
       <text class="chip" data-preset="__today__" bindtap="sendChat">📋 今天的改动</text>
+      <text class="chip" data-preset="__features__" bindtap="sendChat">📖 功能怎么用</text>
       <text class="chip" data-preset="这个范围里谁的工资最高？分别是多少？" bindtap="sendChat">💰 工资最高是谁</text>
       <text class="chip" data-preset="这个范围里哪些工人没有干活记录？" bindtap="sendChat">🔍 谁没记录</text>
       <text class="chip" data-preset="帮我看看各公司的应收款情况" bindtap="sendChat">🧾 公司应收</text>

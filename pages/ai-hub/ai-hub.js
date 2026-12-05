@@ -873,7 +873,7 @@ Page({
   // 快捷问题（data-preset 为 __insight__/__anomaly__ 标记）与自由提问统一收口
   async sendChat(e) {
     const preset = (e && e.currentTarget && e.currentTarget.dataset.preset) || '';
-    const isPreset = preset === '__insight__' || preset === '__anomaly__' || preset === '__today__';
+    const isPreset = preset === '__insight__' || preset === '__anomaly__' || preset === '__today__' || preset === '__features__';
     const typed = String(this.data.input || '').trim();
     let question;
     if (preset === '__insight__') {
@@ -882,6 +882,9 @@ Page({
       question = '检查本月数据有没有录错的地方';
     } else if (preset === '__today__') {
       question = '请总结今天的改动：今天新增或修改了哪些工票（谁、什么工序、多少件、多少钱），有没有冲正或修正记录，并提示需要人工注意的地方';
+    } else if (preset === '__features__') {
+      // 走 ask 模式带功能目录；问法是"全部列出"而不是让模型猜老板想听哪一条
+      question = '这个小程序都有哪些功能？每个功能在哪个页面、怎么操作？按生产单、工序报工、汇总报表、AI 助手、基础资料、撤销记录分开讲';
     } else {
       question = preset || typed;
     }
