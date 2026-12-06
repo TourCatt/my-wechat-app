@@ -444,7 +444,7 @@ async function handleReportInsight(evt, env) {
           openid: openid,
           sessionId: sessionId,
           user: String(evt.question || '').slice(0, 500),
-          assistant: mode === 'anomaly' ? formatAnomaliesText(anomalies) : text,
+          assistant: text,
           mode: mode,
           createdAt: Date.now()
         }
